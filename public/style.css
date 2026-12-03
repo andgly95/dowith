@@ -1953,7 +1953,11 @@ button.crow:active{background:var(--card2)}
 .modal-in.rose .dq-room .dq-replies p.me{background:var(--rt)}
 .modal-in.rose .dq-room .dq-sent{color:var(--ri)}
 .modal-in.rose .dq-room .dq-reacts button{background:var(--rt)}
-.rs-card.dq-hday{padding:12px 14px;margin-bottom:10px;border-radius:var(--r-card);background:var(--rc)}
+/* A past Spicy day in the room. Not .rs-card: the deck's card is 330px tall and
+   touch-action:none (it is dragged), and past days that borrowed it stopped a
+   finger scrolling the room, so it could not be scrolled back up. Column flex
+   keeps the spacing inside as it was. */
+.rs-past.dq-hday{display:flex;flex-direction:column;padding:12px 14px;margin-bottom:10px;border-radius:var(--r-card);background:var(--rc)}
 
 /* The shelf: the streak beside the counts, a dot while yours is waiting. */
 .sp-flame{display:inline-flex;align-items:center;gap:3px;color:var(--accent);font-weight:600}

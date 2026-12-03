@@ -440,7 +440,10 @@ export function roomHtml(q) {
   const past = (q && q.history) || [];
   const today = t ? `<div class="dq dq-room"><p class="rs-sec g1">Today’s question · Spicy</p>${bodyHtml(t, { ...room, room: true, streak: q.streak })}</div>`
     : `<p class="rs-note">${q && q.on ? 'Today’s question isn’t one of these. They come up on their own days.' : 'Spicy questions are off for now.'}</p>`;
-  const list = past.length ? `<p class="rs-sec">So far</p>${past.map(d => `<div class="rs-card dq-hday"><small>${esc(dayLabel(d.date, false))}</small>
+  // A past day is its own card (.rs-past), never the deck's .rs-card: that one
+  // is 330px tall with touch-action:none, so a finger on it does not scroll,
+  // and once the past days filled the screen the room could not scroll back up.
+  const list = past.length ? `<p class="rs-sec">So far</p>${past.map(d => `<div class="rs-past dq-hday"><small>${esc(dayLabel(d.date, false))}</small>
       <p class="dq-hq">${esc(d.text)}</p>${d.mine && d.theirs.answered ? `<p class="dq-hrow"><b>${name}</b>${esc(answerText(d, d.theirs))}</p><p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p>`
         : d.mine ? `<p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p>` : `<p class="dq-dim">${name} answered. Answer it to see theirs.</p>`}</div>`).join('')}` : '';
   return today + list;

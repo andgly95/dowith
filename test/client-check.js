@@ -1807,6 +1807,48 @@ function connectCdp(wsUrl) {
     await evalJs(`document.querySelector('#rsBody .dq-send').click()`);
     await sleep(900);
     check((await evalJs(`document.getElementById('rsBody').innerText`)).includes('KIT SAID THIS'), 'and answering it there shows Kit\'s');
+    // Past Spicy days scroll under a finger. They borrowed the deck's .rs-card,
+    // 330px tall and touch-action:none (the deck is dragged), so once they filled
+    // the screen the room would not scroll back up. A wheel still did, which is why
+    // only a phone showed it. This pair has no past day, and giving the fixture some
+    // would change which question is today's, so twelve are drawn by roomHtml into
+    // this room, and a finger that starts ON one drags it back down and up again.
+    await S('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    const pastAt = await evalJs(`(async () => {
+      const base = document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, '');
+      const { roomHtml } = await import(base + 'question.js');
+      const day = (i) => ({ date: '2026-01-' + String(i + 2).padStart(2, '0'), kind: 'spicy', type: 'open', text: 'Question ' + i,
+        mine: { text: 'Mine ' + i }, theirs: { answered: true, text: 'Theirs ' + i } });
+      const box = document.createElement('div');
+      box.id = 'pastProbe';
+      box.innerHTML = roomHtml({ on: true, today: null, history: Array.from({ length: 12 }, (_, i) => day(i)) });
+      document.getElementById('rsBody').appendChild(box);
+      const c = box.querySelectorAll('.dq-hday')[6];
+      c.scrollIntoView({ block: 'center' });
+      await new Promise(r => setTimeout(r, 200));
+      const r = c.getBoundingClientRect();
+      const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + 20);
+      const under = document.elementFromPoint(x, y);
+      return { x, y, onDay: !!(under && under.closest('#pastProbe .dq-hday')), deck: box.querySelectorAll('.rs-card').length,
+        h: Math.round(r.height), top: document.querySelector('#roseSheet .modal-in').scrollTop }; })()`);
+    check(pastAt.onDay && pastAt.deck === 0 && pastAt.h < 200 && pastAt.top > 300, `past days are cards of their own, sized to what they say: ${JSON.stringify(pastAt)}`);
+    const roomTop = () => evalJs(`Math.round(document.querySelector('#roseSheet .modal-in').scrollTop)`);
+    const drag = async (dy) => {
+      const pt = (y) => [{ x: pastAt.x, y, id: 1, radiusX: 5, radiusY: 5, force: 1 }];
+      await S('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt(pastAt.y) });
+      for (let i = 1; i <= 12; i++) { await S('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pt(pastAt.y + Math.round(dy * i / 12)) }); await sleep(16); }
+      await S('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await sleep(900);
+    };
+    const t0 = await roomTop();
+    await drag(150);
+    const t1 = await roomTop();
+    await drag(-150);
+    const t2 = await roomTop();
+    check(t1 < t0 - 100 && t2 > t1 + 100 && await visible('#roseSheet .modal-in'),
+      `a finger on a past day scrolls the room back up, and down again, and the sheet stays open: ${JSON.stringify([t0, t1, t2])}`);
+    await evalJs(`document.getElementById('pastProbe').remove()`);
+    await S('Emulation.setTouchEmulationEnabled', { enabled: false });
 
     // ── an invite, on a server with no Google and no Access ───────────────
     // The link is the sign-in: who sent it, a name, one tap, and you are in the
