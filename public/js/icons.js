@@ -75,6 +75,7 @@ const UI = {
   sun: '<circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v1.8M12 18.7v1.8M3.5 12h1.8M18.7 12h1.8M6 6l1.3 1.3M16.7 16.7L18 18M6 18l1.3-1.3M16.7 7.3L18 6"/>',
   x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
   share: '<path d="M12 14.6V3.8M8.2 7.4L12 3.8l3.8 3.6"/><path d="M7 10.6H5.8v9h12.4v-9H17"/>',
+  search: '<circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.4 15.4l4.6 4.6"/>',
 };
 
 export const icon = (name, size = 20, sw = 1.8) => `<svg viewBox="0 0 24 24" aria-hidden="true" width="${size}" height="${size}"

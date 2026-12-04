@@ -97,6 +97,25 @@ function connectCdp(wsUrl) {
             { title: '🧩 A jigsaw and a record', kind: 'activity', role: 'do', energy: 1, why: 'Nothing to get up for.', keeps: null },
             ...(eats ? [{ title: '🍝 Fresh pasta night', kind: 'recipe', role: 'eat', energy: 3, why: 'Cosy.', keeps: null }] : [])] });
         }
+        // Finding a recipe: a "search" that returns the two recipe pages served
+        // below, and offers both. The server then reads them itself.
+        if ((b.tools || []).some(x => x.type === 'web_search_20250305')) {
+          const at = (p) => `http://127.0.0.1:${fake.address().port}${p}`;
+          const hit = (p) => ({ type: 'web_search_result', url: at(p), title: p, encrypted_content: 'x', page_age: null });
+          // Not at once: the real thing takes seconds, and the check looks at
+          // what the sheet says while it waits.
+          return setTimeout(() => res.end(JSON.stringify({ id: 'msg_f', type: 'message', role: 'assistant', model: b.model, stop_reason: 'tool_use', stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 }, content: [
+              { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'a recipe' } },
+              { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [hit('/r/recipe.html'), hit('/r/gravy.html')] },
+              { type: 'tool_use', id: 'toolu_1', name: 'offer_recipes', input: { urls: [at('/r/recipe.html'), at('/r/gravy.html')] } }] })), 600);
+        }
+        // And having one written.
+        if (fmt.includes('"serves"')) {
+          return setTimeout(() => reply({ name: 'Weeknight Dal', serves: 2, prep: 10, cook: 25,
+            ingredients: ['1 cup red lentils, rinsed', '1/2 tsp turmeric', '2 cloves garlic, minced', 'salt'],
+            steps: ['Simmer the red lentils with the turmeric for 20 minutes.', 'Fry the garlic for 1 minute and stir it in. Season with salt.'] }), 600);
+        }
         if (fmt.includes('weather_matters')) {
           const fit = { weather_matters: true, setting: 'outdoors', ideal_conditions: ['clear'], ideal_min_c: 15, ideal_max_c: 26,
             avoid_conditions: ['rain'], too_cold_below_c: 5, too_hot_above_c: null, best_time: null, best_seasons: null, why: 'Best on a dry day.' };
@@ -1375,6 +1394,112 @@ function connectCdp(wsUrl) {
 
     await evalJs(`document.querySelector('#kindNav [data-kind="recipe"]').click()`);
     await sleep(600);
+
+    // A recipe that is only a title: under Add the recipe, find one on the web
+    // or have one written. Either is shown first and saved only on Save.
+    await typeIn('🥘 Weeknight dal');
+    await evalJs(`document.getElementById('btnAdd').click()`);
+    await sleep(900);
+    const dalCard = `[...document.querySelectorAll('#itemList .rcard')].find(x => /Weeknight dal/.test(x.innerText))`;
+    check(/add the recipe/i.test(await evalJs(`${dalCard}.querySelector('[data-addrec]').innerText`)), 'a card with only a title offers to add its recipe');
+    const rdTitle = () => evalJs(`document.getElementById('rdTitle').innerText`);
+    const rdText = () => evalJs(`document.getElementById('rdBody').innerText.replace(/\\s+/g, ' ')`);
+    // From the card: the same sheet that takes a link also offers both, with
+    // the words to look for in a box, to change when the title is not them.
+    await evalJs(`${dalCard}.querySelector('[data-addrec]').click()`);
+    await sleep(500);
+    const ask = await evalJs(`(() => { const q = document.getElementById('rdQ'); const r = (id) => document.getElementById(id).getBoundingClientRect();
+      return { title: document.getElementById('rdTitle').innerText, q: q && q.value, find: document.getElementById('rdFind').innerText.trim(),
+        write: document.getElementById('rdWrite').innerText.trim(), under: r('rdFind').top > r('rdToPaste').bottom, tall: Math.min(r('rdFind').height, r('rdWrite').height) }; })()`);
+    check(ask.title === 'Add the recipe' && ask.q === 'Weeknight dal' && ask.find === 'Find one' && ask.write === 'Write me one' && ask.under && ask.tall >= 44,
+      `Add the recipe also offers to find one or write one, for the title without its emoji: ${JSON.stringify(ask)}`);
+    if (process.env.SHOT_ASK) {
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_ASK, Buffer.from(data, 'base64'));
+    }
+    // What is in the box when the button is tapped is what is looked for.
+    await evalJs(`(() => { const q = document.getElementById('rdQ'); q.value = '  red lentil   dal '; document.getElementById('rdFind').click(); })()`);
+    await sleep(2000);
+    check(claudeAsked.includes('A recipe for: red lentil dal') && await rdTitle() === 'Which one?', `the words in the box are what it looks for: ${JSON.stringify(claudeAsked.slice(-1))}`);
+    await evalJs(`document.getElementById('rdClose').click()`);
+    await sleep(350);
+    await evalJs(`${dalCard}.querySelector('[data-open]').click()`);
+    await sleep(600);
+    if (process.env.SHOT_WAYS) {
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_WAYS, Buffer.from(data, 'base64'));
+    }
+    const ways = await evalJs(`(() => { const r = (id) => document.getElementById(id).getBoundingClientRect();
+      return { labels: [...document.querySelectorAll('#rpBody .rp-empty button')].map(b => b.innerText.trim()),
+        below: r('rpFind').top >= r('rpRead').bottom && r('rpWrite').top >= r('rpRead').bottom,
+        tall: Math.min(r('rpFind').height, r('rpWrite').height), wide: Math.min(r('rpFind').width, r('rpWrite').width) }; })()`);
+    check(JSON.stringify(ways.labels) === JSON.stringify(['Add the recipe', 'Find a recipe', 'Write me one']) && ways.below && ways.tall >= 44 && ways.wide >= 120,
+      `below Add the recipe: Find a recipe and Write me one, each big enough to tap — ${JSON.stringify(ways)}`);
+    const dalNow = () => evalJs(`fetch('/api/space/sp1/items').then(r => r.json()).then(b => b.items.find(x => /Weeknight dal/.test(x.title)) || null)`);
+    await evalJs(`document.getElementById('rpFind').click()`);
+    await sleep(250);
+    check(/looking for recipes/i.test(await rdTitle()) && /Searching for Weeknight dal/.test(await rdText()),
+      `one tap starts looking, for the title without its emoji: ${await rdTitle()} · ${await rdText()}`);
+    await sleep(1900);
+    check(await rdTitle() === 'Which one?', `what it found is a choice, not an answer: ${await rdTitle()}`);
+    const cands = await evalJs(`[...document.querySelectorAll('#rdBody .rcand')].map(b => ({ text: b.innerText.replace(/\\s+/g, ' ').trim(), photo: !!b.querySelector('img'), h: b.getBoundingClientRect().height }))`);
+    check(cands.length === 2 && /Lemon Chicken Test Kitchen · 30 min · serves 4 Have \d of 4/.test(cands[0].text) && cands[0].photo && /Gravy/.test(cands[1].text) && !cands[1].photo && cands.every(c => c.h >= 44),
+      `each with its name, where it is from, how long, and what you have: ${JSON.stringify(cands)}`);
+    check(claudeAsked.includes('A recipe for: Weeknight dal'), `what was asked for is the words: ${JSON.stringify(claudeAsked.slice(-2))}`);
+    if (process.env.SHOT_FIND) {
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_FIND, Buffer.from(data, 'base64'));
+    }
+    await evalJs(`document.querySelector('#rdBody .rcand').click()`);
+    await sleep(250);
+    check(await rdTitle() === 'Found the recipe' && /From Test Kitchen/.test(await rdText()) && await visible('#rdBack'),
+      `choosing one shows what would be saved, with a way back to the others: ${await rdText()}`);
+    check(!((await dalNow()).mod || {}).recipe, 'and nothing is saved by looking');
+    await evalJs(`document.getElementById('rdBack').click()`);
+    await sleep(150);
+    check(await evalJs(`document.querySelectorAll('#rdBody .rcand').length`) === 2, 'the others are still there');
+    // None of these: have one written.
+    await evalJs(`document.getElementById('rdWrite').click()`);
+    await sleep(250);
+    check(/writing a recipe/i.test(await rdTitle()), `it says it is writing: ${await rdTitle()}`);
+    await sleep(1500);
+    const wrote = await rdText();
+    check(/^Here.s a recipe$/.test(await rdTitle()) && /Written for you Weeknight Dal/.test(wrote) && /A new recipe, not one from a cookbook/.test(wrote)
+      && /Nobody has cooked it yet/.test(wrote) && !/Photo/.test(wrote) && /Ingredients 4, 3 with amounts/.test(wrote) && /Steps 2, two with timers/.test(wrote),
+      `a written recipe says what it is, and what it has: ${wrote}`);
+    check(claudeAsked.includes('Write a recipe for: Weeknight dal'), 'and it was asked for by its words');
+    if (process.env.SHOT_WRITE) {
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_WRITE, Buffer.from(data, 'base64'));
+    }
+    check(!((await dalNow()).mod || {}).recipe, 'still nothing saved');
+    await evalJs(`document.getElementById('rdSave').click()`);
+    await sleep(1400);
+    const dalPage = await evalJs(`(() => { const chip = document.querySelector('#rpBody .site-chip');
+      return { chip: chip ? chip.innerText : null, link: chip ? chip.tagName : null, lines: document.querySelectorAll('#rpBody .ig').length,
+        title: document.querySelector('#rpBody .rp-title').innerText, cook: document.getElementById('rpCook').offsetWidth > 0 }; })()`);
+    check(dalPage.chip === 'Written for you · not tested' && dalPage.link === 'SPAN' && dalPage.lines === 4 && dalPage.title === '🥘 Weeknight dal' && dalPage.cook,
+      `saved under the title as typed, and its page says it was written and is not a link to anybody: ${JSON.stringify(dalPage)}`);
+    check((await dalNow()).mod.recipe.from === 'written', 'the record says so too');
+    // Changed your mind: a real one from the web instead, with the way back to it.
+    check(await visible('#rpFindMore'), 'a recipe with no link can still be swapped for one from the web');
+    await evalJs(`document.getElementById('rpFindMore').click()`);
+    await sleep(2000);
+    await evalJs(`document.querySelector('#rdBody .rcand').click()`);
+    await sleep(250);
+    await evalJs(`document.getElementById('rdSave').click()`);
+    await sleep(1500);
+    const realPage = await evalJs(`(() => { const chip = document.querySelector('#rpBody a.site-chip');
+      return { chip: chip ? chip.innerText : null, href: chip ? chip.getAttribute('href') : null, rel: chip ? chip.getAttribute('rel') : null,
+        lines: document.querySelectorAll('#rpBody .ig').length, title: document.querySelector('#rpBody .rp-title').innerText }; })()`);
+    check(realPage.chip === 'Test Kitchen ↗' && realPage.href === `${FAKE}/r/recipe.html` && realPage.rel === 'noopener noreferrer' && realPage.lines === 4
+      && realPage.title === '🥘 Weeknight dal', `a found recipe links back to the page it was read from: ${JSON.stringify(realPage)}`);
+    const dalSaved = await dalNow();
+    check(dalSaved.mod.recipe.url === `${FAKE}/r/recipe.html` && dalSaved.mod.recipe.from === 'page', 'and the recipe itself carries that page');
+    await evalJs(`window.confirm = () => true; document.getElementById('rpDelete').click()`);
+    await sleep(900);
+    check(!(await dalNow()) && !(await evalJs(`!!(${dalCard})`)), 'tidied away');
+
     await typeIn(`Tuesday chicken ${FAKE}/r/recipe.html`);
     await evalJs(`document.getElementById('btnAdd').click()`);
     await sleep(1800);

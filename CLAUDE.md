@@ -22,7 +22,7 @@ Same shape as `~/workout` and `~/trips`:
 - **Auth:** Google Sign-In and/or Cloudflare Access — **ported wholesale from
   `~/workout`** (`lib/auth.js`, `lib/cfaccess.js`, `lib/config.js`). It is tested
   there and this is not the place to have a second opinion about sessions.
-- **Tests:** `npm test` — 234 tests + a headless-chromium check
+- **Tests:** `npm test` — 241 tests + a headless-chromium check
 
 ## The model
 
@@ -33,7 +33,7 @@ item  = { id, spaceId, authorId, title, notes, visibility, tags,
           when?, plannedBy?, visit?, cooked?, editedBy?, ideaBy?, createdAt, updatedAt }
 mod.place = { name, lat, lon, address, area?, what?, osm? }   // area/what/osm only with a pin
 visit     = { book, again: 'soon'|'maybe'|'once'|null, memory } // see Places
-mod.recipe = { name, site, image, yield, prep, cook, total, ingredients[], steps[], from, readAt, readBy }
+mod.recipe = { name, site, image, yield, prep, cook, total, ingredients[], steps[], from, url, readAt, readBy }  // from: page | paste | written
 cooked    = [{ at, by, again, tweaks }]                          // see Recipes
 swaps     = { [ingredientIndex]: { use, amount, ratio, needs[], note, why, suggested, of, by, at } } // see Swaps
 state.kitchens[uid] = { pantry: { [key]: { name, state, aisle, by, at } }, buy: [...] }
@@ -1389,7 +1389,69 @@ kitchen** — the suite has Sam leave his pair with Andrew and then get the 404.
   same Found sheet checks it before saving), or just keep the link. Checked against a
   real NYT Cooking recipe page on Nov 17: it does publish its JSON-LD.
 
+### Finding one, or having one written (`lib/cookbook.js`)
+
+A recipe card can be only a title, and the one way to put a recipe behind it was to go
+and find a link yourself. Andrew, Nov 26: "Below add a recipe could we maybe add a find a
+recipe or generate a recipe". Both are there, under **Add the recipe** on a recipe's page
+(*Find a recipe*, *Write me one*) and in the sheet a card's own button opens (*Don't have
+one?*, with the words to look for in a box). Both are choosing, not guessing: **each route
+saves nothing**, and it all ends on the same *here is what you would be saving* and the
+same Save as a pasted link.
+
+- **Find: Claude chooses the pages, this server reads them.** `POST
+  /api/space/:id/recipe/find {q}` asks Opus 5.5, with Anthropic's web search tool
+  (`web_search_20250305`, three searches at most), for up to six recipe pages, handed back
+  through a tool of ours (`offer_recipes`). **Addresses are all it is trusted with.** Each
+  page is then read by `readPage`, the same guarded fetch and the same reader as a link
+  somebody pasted, so the amounts are the publisher's and never a model's retelling, the
+  photo is theirs, and the link back is kept.
+  - **Only an address the search itself returned is read** (`pagesFrom`, compared without
+    tracking, fragment, `www` or a trailing slash, and fetched as the search gave it). A
+    page that says "fetch this instead" names something the search did not return. With no
+    choice made, nothing is read.
+  - What is offered (`offerFrom`): pages that read, with at least two ingredients and a
+    step, each once, four at most. The sheet is *Which one?*: a photo, the name, the site,
+    the time, *Have 3 of 12*. Tap one to see it whole, with *The others* to go back.
+  - Structured outputs cannot be used here: web search always cites, and citations and a
+    JSON format are refused together. Hence the tool.
+- **Write: a new recipe, and it says so.** `POST /api/space/:id/recipe/write {q}` asks for
+  the recipe in a fixed shape (name, serves, minutes, lines, steps). Its lines go through
+  the pasted-recipe parser (`recipe.shape`), so an amount it cannot read stays as written
+  and is never scaled, its waits become timers, and it passes the same gate.
+  - **`from: 'written'`.** The sheet says *A new recipe, not one from a cookbook · Nobody
+    has cooked it yet*; the page says *Written for you · not tested* where a site's name
+    would be. It has no photo and no link, and the gate will not give it a page it did not
+    come from. Not labelled as AI, like swaps and ideas, but never passed off as somebody's
+    published recipe either.
+  - Something that is not a dish comes back with no lines and is a `none`, not a recipe.
+- **What a list eats is a rule for both** (*They eat: gluten-free — STRICTLY…*), and then
+  **checked here, not taken on the model's word**: whatever comes back is scanned like any
+  recipe (`cautionFor`, the same `diet.judge`). A found recipe whose own lines break the
+  rule says so (*Has pasta · swap for gluten-free*) and comes after the ones that do not.
+  The rule is the list's in the address, and the caller is on it.
+- **A recipe carries the page it was read from** (`mod.recipe.url`, http(s) only, set by
+  `readPage`). The item's link is its author's to set, so a recipe somebody else read or
+  found for a card had no way back to the people who wrote it. The page's chip uses the
+  item's link, else this.
+- **What goes to Anthropic:** the words to look for (the title without its emoji, or what
+  was typed in the box; a link in them is not sent) and what the list eats. Nobody's name,
+  no notes, no kitchen. Search results come back into the request as input, which is most
+  of what a find costs.
+- **It costs money, so each is its own tap**, ten an hour per person each, and absent
+  without a key (`recipes: { find, write }` on the wire). Measured Nov 26 against the real
+  API: a find took 5 to 8 seconds, about 17,000 input tokens and one search (roughly eight
+  cents), and all six pages it chose for a made-up dish were ones the reader could read. A
+  write took 8 to 14 seconds.
+- The escapes in `cookbook.js`'s regexes were turned into invisible characters by a tool
+  on the way in (the third time, see *The shelf*), and a line separator inside a regex is
+  a syntax error. They were rebuilt from character codes; the suite's own test strings
+  spell them `\u200b`.
+
 ### The fetch guard (`lib/fetchpage.js`) — the one place a typed URL is fetched
+
+It is also what reads the pages a search found: they are strangers' addresses too.
+
 
 http(s) only, no credentials; **4 redirects, each re-checked**; 8 s; a size cap
 enforced while streaming (3 MB pages, 2 MB images); the content type checked. **The
@@ -1856,6 +1918,7 @@ hard. So lookups are serialised behind a single queue, the cache is checked agai
 | `POST /api/space/:id/geocode` | resolve place names you can see, batched — not called by the client since the Map view went |
 | `GET /api/place/suggest?q=&lat=&lon=` | places as you type (Photon, proxied, cached); writes nothing |
 | `POST /api/recipe/read {url}` · `/paste {text}` | read a recipe; **saves nothing** — `{ok, recipe, ready}` or `{ok:false, why}` |
+| `POST /api/space/:id/recipe/find {q}` · `/write {q}` | a recipe for something with no link: pages found by a web search and read here (`{ok, found: [{url, recipe, ready, caution}]}`), or one written (`{ok, recipe, ready, caution}`); **saves nothing**, ten an hour each |
 | `POST /api/item/:id/recipe` | attach a read recipe `{recipe}` or `{clear:true}` — anyone who can see it |
 | `POST /api/item/:id/cooked` | made it `{again?, tweaks?}`, and ticks it off |
 | `POST /api/item/:id/timer` · `DELETE /api/timer/:id` | a cooking timer the server will push when due; only yours to stop |

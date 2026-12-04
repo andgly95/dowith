@@ -171,12 +171,19 @@ function paint() {
   const box = $('rpBody');
   const kitchens = kitchensHere();
   const ready = (it.ready && it.ready[cookIn]) || null;
-  const site = (r && r.site) || (link ? hostOf(link) : null);
+  // The way back to whoever wrote it: the item's link, or, when the item has
+  // none (its link is the author's to set), the page the recipe was read from.
+  const src = link || (r && r.url) || null;
+  const site = (r && r.site) || (src ? hostOf(src) : null);
   const emoji = leadRun(it.title);
+  // Written for the list, not read off a page: said where the site would be.
+  const written = !!(r && r.from === 'written');
+  const ways = S.wire && S.wire.recipes ? S.wire.recipes : {};
 
   const hero = `<div class="rp-hero${r && r.image ? '' : ' bare'}">
       ${r && r.image ? `<img class="fade" src="${esc(imgSrc(r.image))}" alt="">` : `<span class="rp-emoji" aria-hidden="true">${esc(emoji || '🍳')}</span>`}
-      ${link ? `<a class="site-chip" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(site || 'Original')} ↗</a>` : ''}
+      ${src ? `<a class="site-chip" href="${esc(src)}" target="_blank" rel="noopener noreferrer">${esc(site || 'Original')} ↗</a>`
+        : written ? '<span class="site-chip plain">Written for you · not tested</span>' : ''}
     </div>`;
 
   const times = r ? [['Prep', r.prep], ['Cook', r.cook], ['Total', r.total]].filter(([, v]) => v) : [];
@@ -213,8 +220,13 @@ function paint() {
   } else if (!r) {
     ingredients = `<div class="box rp-empty">
       <p>${link ? 'The recipe is behind the link. Read it, and the ingredients, steps and timers come here.'
-        : 'No recipe yet. Paste its link, or the recipe itself.'}</p>
-      <button type="button" class="primary" id="rpRead">${link ? 'Read the recipe' : 'Add the recipe'}</button></div>`;
+        : ways.find || ways.write ? 'No recipe yet. Paste its link, find one on the web, or have one written.'
+          : 'No recipe yet. Paste its link, or the recipe itself.'}</p>
+      <button type="button" class="primary" id="rpRead">${link ? 'Read the recipe' : 'Add the recipe'}</button>
+      ${!link && (ways.find || ways.write) ? `<div class="rd-ways">
+        ${ways.find ? `<button type="button" class="way" id="rpFind">${icon('search', 18)}Find a recipe</button>` : ''}
+        ${ways.write ? `<button type="button" class="way" id="rpWrite">${icon('pencil', 18)}Write me one</button>` : ''}
+      </div>` : ''}</div>`;
   }
 
   const steps = r && r.steps.length ? `<div class="rp-sec"><h3>Steps</h3></div><ol class="box steps">${r.steps.map((st, i) => `<li>
@@ -233,6 +245,7 @@ function paint() {
         esc(`${ideaLine(it)} · ${{ private: 'Just me', shared: 'Us', public: 'Anyone' }[it.visibility] || 'Us'}`)}</span></button>
       ${link ? `<button type="button" class="crow" id="rpReread"><i>${icon('link', 20)}</i><span class="cb"><b>${r ? 'Read the link again' : 'Read the recipe'}</b></span></button>` : ''}
       ${r ? `<button type="button" class="crow" id="rpPaste"><i>${icon('list', 20)}</i><span class="cb"><b>Paste it instead</b></span></button>` : ''}
+      ${r && !link && ways.find ? `<button type="button" class="crow" id="rpFindMore"><i>${icon('search', 20)}</i><span class="cb"><b>Find one on the web instead</b></span></button>` : ''}
       ${it.canEdit ? `<button type="button" class="crow warn" id="rpDelete"><i>${icon('trash', 20)}</i><span class="cb"><b>Delete</b></span></button>` : ''}
     </div>`;
 
@@ -272,6 +285,11 @@ function bind(it) {
   on('rpRead', () => openRead({ itemId: it.id, url: it.mod && it.mod.link && it.mod.link.url }));
   on('rpReread', () => openRead({ itemId: it.id, url: it.mod && it.mod.link && it.mod.link.url }));
   on('rpPaste', () => openRead({ itemId: it.id, url: (it.mod && it.mod.link && it.mod.link.url) || '', paste: true }));
+  // One tap is one ask: the sheet opens already looking, for the title as it
+  // stands, and the words can be changed from there.
+  on('rpFind', () => openRead({ itemId: it.id, find: true }));
+  on('rpWrite', () => openRead({ itemId: it.id, write: true }));
+  on('rpFindMore', () => openRead({ itemId: it.id, find: true }));
   on('rpEdit', () => { closeSheet('recipeSheet'); openItem(it.id, { generic: true }); });
   on('rpDelete', async () => {
     if (!confirm('Delete this?')) return;

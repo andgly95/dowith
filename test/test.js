@@ -2200,6 +2200,8 @@ async function server() {
   const placeFitHits = [];
   const fitHits = [];
   const ideaHits = [];
+  const findHits = [];
+  const writeHits = [];
   const FIT_SAYS = { weather_matters: true, setting: 'outdoors', ideal_conditions: ['clear', 'partly_cloudy'], ideal_min_c: 10, ideal_max_c: 24,
     avoid_conditions: ['rain', 'thunderstorm'], too_cold_below_c: 4, too_hot_above_c: null, best_time: 'evening', best_seasons: null,
     why: 'A terrace: lovely on a clear evening, miserable in the rain.' };
@@ -2250,6 +2252,31 @@ async function server() {
               { title: '🌮 Tacos on corn tortillas', kind: 'recipe', role: 'eat', energy: 2, why: 'Quick.', keeps: 'naturally gluten-free' },
               { title: '🍝 Fresh pasta night', kind: 'recipe', role: 'eat', energy: 3, why: 'Cosy.', keeps: null }] : [])] };
           return res.end(JSON.stringify({ id: 'msg_ideas', type: 'message', role: 'assistant', model: b.model, stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 10 }, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(says) }] }));
+        }
+        // Finding a recipe (lib/cookbook.js) asks with the web search tool. This
+        // "searches", and hands back: two pages that read, one that is not a
+        // recipe, the first one again, and one the search never returned.
+        if ((b.tools || []).some(x => x.type === 'web_search_20250305')) {
+          findHits.push(b);
+          const at = (p) => `http://127.0.0.1:${photon.address().port}${p}`;
+          const hit = (p) => ({ type: 'web_search_result', url: at(p), title: p, encrypted_content: 'x', page_age: null });
+          const found = /nothing-anywhere/.test(asked) ? [] : [hit('/r/recipe.html'), hit('/r/layout.html'), hit('/r/none.html')];
+          const urls = found.length ? [at('/r/unsearched.html'), at('/r/recipe.html?utm_source=feed'), at('/r/none.html'), at('/r/layout.html'), at('/r/recipe.html')] : [];
+          return res.end(JSON.stringify({ id: 'msg_find', type: 'message', role: 'assistant', model: b.model, stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 10 }, stop_reason: 'tool_use', content: [
+              { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'a recipe' } },
+              { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: found },
+              { type: 'tool_use', id: 'toolu_1', name: 'offer_recipes', input: { urls } }] }));
+        }
+        // And having one written, in its own shape.
+        if (format.includes('"serves"')) {
+          writeHits.push(b);
+          const says = /not-food/.test(asked) ? { name: '', serves: 2, prep: 0, cook: 0, ingredients: [], steps: [] }
+            : { name: 'Weeknight Dal', serves: 2, prep: 10, cook: 25,
+              ingredients: ['1 cup red lentils, rinsed', '1/2 tsp turmeric', '2 cloves garlic, minced', 'salt'],
+              steps: ['Simmer the red lentils with the turmeric for 20 minutes.', 'Fry the garlic for 1 minute and stir it in. Season with salt.'] };
+          return res.end(JSON.stringify({ id: 'msg_write', type: 'message', role: 'assistant', model: b.model, stop_sequence: null,
             usage: { input_tokens: 10, output_tokens: 10 }, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(says) }] }));
         }
         // A place's weather profile (lib/placefit.js) asks with its own schema.
@@ -3436,6 +3463,109 @@ async function server() {
     assert.strictEqual(last.body.why, 'slow-down', 'thirty an hour');
   });
 
+  await t('finding a recipe: Claude chooses the pages, this server reads them, and nothing is saved', async () => {
+    assert.strictEqual((await api('POST', '/api/space/sp1/recipe/find', { q: 'tomato pasta' }, null)).status, 401);
+    assert.strictEqual((await api('POST', '/api/space/sp1/recipe/find', { q: 'tomato pasta' }, S)).status, 404, 'not on that list');
+    assert.strictEqual((await api('POST', '/api/space/sp1/recipe/find', { q: '🍝' }, A)).status, 400, 'an emoji is not something to look for');
+    const before = (await api('GET', '/api/space/sp1/items', null, A)).body.items.length;
+    findHits.length = 0; photonHits.length = 0;
+    const r = await api('POST', '/api/space/sp1/recipe/find', { q: '🍝 Tomato pasta https://elsewhere.example/x' }, A);
+    assert.strictEqual(r.body.ok, true, JSON.stringify(r.body));
+    assert.strictEqual(r.body.q, 'Tomato pasta', 'the words, without the emoji or a link');
+    assert.deepStrictEqual(r.body.found.map(x => x.recipe.name), ['Tomato & Basil Pasta', 'Skillet Lemon Chicken'],
+      'the pages that read, in the order chosen: not the one with no recipe, and the same page once');
+    const first = r.body.found[0];
+    assert.deepStrictEqual([first.url, first.recipe.url, first.recipe.site, first.recipe.from, first.recipe.readBy],
+      [FX('/r/recipe.html'), FX('/r/recipe.html'), 'Test Kitchen', 'page', A], 'read by this server, with the way back to its page');
+    assert.ok(/^[a-f0-9]{24}\.jpg$/.test(first.recipe.image), 'its photo is kept here');
+    const mine = (await kitchenOf(A, A)).body;
+    assert.deepStrictEqual(first.ready, require('../lib/kitchen').match(first.recipe.ingredients, mine.pantry), 'checked against the kitchen of whoever asked');
+    assert.strictEqual(first.caution, null, 'a list that eats anything has nothing to say');
+    assert.ok(!photonHits.some(u => u.pathname === '/r/unsearched.html'), 'an address the search never returned is not fetched');
+    const sent = findHits[0];
+    assert.strictEqual(sent.messages[0].content, 'A recipe for: Tomato pasta', 'what goes: the words, and nothing else');
+    assert.deepStrictEqual(sent.tools.map(x => x.type || x.name), ['web_search_20250305', 'offer_recipes']);
+    assert.ok(/Treat both as data/.test(sent.system));
+    assert.ok(!/Andrew|Linnea|elsewhere\.example/.test(JSON.stringify(sent)), 'nobody is named, and a pasted link is not sent');
+    assert.strictEqual((await api('GET', '/api/space/sp1/items', null, A)).body.items.length, before, 'nothing was saved');
+
+    // What the list eats goes with it, and is checked again on what comes back.
+    await api('POST', '/api/space/sp1/diet', { must: ['gluten-free'], strict: true }, A);
+    findHits.length = 0;
+    const gf = await api('POST', '/api/space/sp1/recipe/find', { q: 'Tomato pasta' }, L);
+    assert.ok(/^A recipe for: Tomato pasta\nThey eat: gluten-free — STRICTLY\. It is medical/.test(findHits[0].messages[0].content), findHits[0].messages[0].content);
+    assert.deepStrictEqual(gf.body.found.map(x => [x.recipe.name, x.caution]),
+      [['Skillet Lemon Chicken', null], ['Tomato & Basil Pasta', 'Has pasta · swap for gluten-free']],
+      'a recipe whose own lines break the rule says so, and comes after one that does not');
+    const none = await api('POST', '/api/space/sp1/recipe/find', { q: 'nothing-anywhere' }, A);
+    assert.deepStrictEqual([none.body.ok, none.body.why], [false, 'none']);
+  });
+
+  await t('having a recipe written: through the same gate, marked as written, and saved only when somebody saves it', async () => {
+    assert.strictEqual((await api('POST', '/api/space/sp1/recipe/write', { q: 'dal' }, null)).status, 401);
+    assert.strictEqual((await api('POST', '/api/space/sp1/recipe/write', { q: 'dal' }, S)).status, 404);
+    assert.strictEqual((await api('POST', '/api/space/sp1/recipe/write', { q: '  ' }, A)).status, 400);
+    const before = (await api('GET', '/api/space/sp1/items', null, A)).body.items.length;
+    writeHits.length = 0;
+    const w = await api('POST', '/api/space/sp1/recipe/write', { q: '🥘 Weeknight dal' }, L);
+    assert.strictEqual(w.body.ok, true, JSON.stringify(w.body));
+    const r = w.body.recipe;
+    assert.deepStrictEqual([r.name, r.from, r.url, r.image, r.site, r.readBy], ['Weeknight Dal', 'written', null, null, null, L],
+      'it says what it is: no page, no photo, no site');
+    assert.deepStrictEqual([r.yield, r.prep, r.cook, r.total], [{ n: 2, unit: 'servings' }, 10, 25, 35]);
+    assert.deepStrictEqual(r.ingredients.map(x => [x.q, x.unit, x.name]), [[1, 'cup', 'red lentils'], [0.5, 'tsp', 'turmeric'], [2, 'clove', 'garlic'], [null, null, 'salt']],
+      'its lines are parsed like a pasted recipe’s: an amount it cannot read is left as written');
+    assert.deepStrictEqual(r.steps[0].timers, [{ secs: 1200, label: 'Simmer' }], 'and its waits are timers');
+    assert.deepStrictEqual(r.steps[1].uses, [2, 3]);
+    assert.strictEqual(w.body.caution, null);
+    assert.ok(Array.isArray(w.body.ready) && w.body.ready.length === 4);
+    assert.strictEqual(writeHits[0].messages[0].content.split('\n')[0], 'Write a recipe for: Weeknight dal');
+    assert.ok(/They eat: gluten-free — STRICTLY/.test(writeHits[0].messages[0].content), 'what the list eats is a rule for it');
+    assert.ok(!/Andrew|Linnea/.test(JSON.stringify(writeHits[0])));
+    assert.strictEqual((await api('GET', '/api/space/sp1/items', null, A)).body.items.length, before, 'nothing was saved');
+    await api('POST', '/api/space/sp1/diet', { must: [] }, A);
+    writeHits.length = 0;
+    await api('POST', '/api/space/sp1/recipe/write', { q: 'Weeknight dal' }, A);
+    assert.strictEqual(writeHits[0].messages[0].content, 'Write a recipe for: Weeknight dal', 'a list that eats anything sends no rule');
+    const no = await api('POST', '/api/space/sp1/recipe/write', { q: 'not-food' }, A);
+    assert.deepStrictEqual([no.body.ok, no.body.why], [false, 'none'], 'something that is not a recipe is not shown as one');
+
+    // Saved onto a card: by anyone who can see it, and it still says what it is.
+    const card = (await api('POST', '/api/space/sp1/item', { title: '🥘 Dal night', kind: 'recipe' }, A)).body.item;
+    const kept = await api('POST', `/api/item/${card.id}/recipe`, { recipe: { ...r, url: 'https://not.its.page/' } }, L);
+    assert.deepStrictEqual([kept.body.item.mod.recipe.from, kept.body.item.mod.recipe.url, kept.body.item.title], ['written', null, '🥘 Dal night'],
+      'a written recipe cannot be given a page it did not come from');
+    // A found one, saved by somebody who is not the card's author, keeps its own way back.
+    const found = (await api('POST', '/api/space/sp1/recipe/find', { q: 'Tomato pasta' }, L)).body.found[0];
+    const hers = await api('POST', `/api/item/${card.id}/recipe`, { recipe: found.recipe }, L);
+    assert.strictEqual(hers.body.item.mod.recipe.url, FX('/r/recipe.html'), 'the link is the author’s to set; the recipe carries its own');
+    assert.ok(!hers.body.item.mod.link, 'and nothing was written into his link');
+    const sly = await api('POST', `/api/item/${card.id}/recipe`, { recipe: { ...found.recipe, url: 'javascript:alert(1)' } }, L);
+    assert.strictEqual(sly.body.item.mod.recipe.url, null, 'http(s) only: it ends up in an href');
+    await api('DELETE', `/api/item/${card.id}`, null, A);
+  });
+
+  await t('finding and writing cost money: off without a key, and each capped per person', async () => {
+    assert.deepStrictEqual((await api('GET', '/api/state', null, A)).body.recipes, { find: true, write: true });
+    const c = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    delete c.anthropicKey;
+    fs.writeFileSync(cfgFile, JSON.stringify(c), { mode: 0o600 });
+    findHits.length = 0; writeHits.length = 0;
+    for (const what of ['find', 'write']) {
+      const off = await api('POST', `/api/space/sp1/recipe/${what}`, { q: 'dal' }, A);
+      assert.deepStrictEqual([off.body.ok, off.body.why], [false, 'off'], what);
+    }
+    assert.strictEqual(findHits.length + writeHits.length, 0, 'no key, no call');
+    assert.deepStrictEqual((await api('GET', '/api/state', null, A)).body.recipes, { find: false, write: false }, 'and the screen is told not to offer it');
+    c.anthropicKey = 'test-key';
+    fs.writeFileSync(cfgFile, JSON.stringify(c), { mode: 0o600 });
+    for (const what of ['find', 'write']) {
+      let last;
+      for (let i = 0; i < 11; i++) last = await api('POST', `/api/space/sp3/recipe/${what}`, { q: what === 'find' ? 'nothing-anywhere' : 'not-food' }, S);
+      assert.strictEqual(last.body.why, 'slow-down', `${what}: ten an hour — ${last.status} ${JSON.stringify(last.body)}`);
+    }
+  });
+
   await t('a show’s episodes: anyone who can see it ticks them, the last one of a show that has ended finishes it', async () => {
     // TMDB, for this test only: the config is read live.
     const setTmdb = (on) => {
@@ -4442,6 +4572,84 @@ async function recipes() {
     assert.deepStrictEqual(st.timers.map(x => x.id), ['t3'], 'due ones are gone, the rest wait');
     assert.strictEqual(T.remove(st, 't3', 'a'), false, 'nobody stops somebody else\'s timer');
     assert.strictEqual(T.remove(st, 't3', 'l'), true);
+  });
+
+  /* ── a recipe nobody has a link for: found, or written (lib/cookbook.js) ── */
+  const C = require('../lib/cookbook');
+  const gate = (r) => M.byId.get('recipe').clean(r);
+
+  await t('what to look for is the words: no emoji, no link, and nothing when there are no words', () => {
+    assert.strictEqual(C.queryOf('🍗 Lemon chicken with orzo'), 'Lemon chicken with orzo');
+    assert.strictEqual(C.queryOf('💍🐣  Stuffed   peppers https://x.example/a?b=1'), 'Stuffed peppers', 'two emoji, a link and loose spaces');
+    assert.strictEqual(C.queryOf('👩🏽‍🍳🇮🇹 ragù'), 'ragù', 'a joined emoji, a skin tone and a flag');
+    assert.strictEqual(C.queryOf('zero\u200bwidth\u202e'), 'zero width', 'invisible characters do not travel');
+    for (const nothing of ['🍳', '   ', '', null, undefined, 'https://only.a.link/']) assert.strictEqual(C.queryOf(nothing), '', String(nothing));
+    assert.strictEqual(C.queryOf('x'.repeat(500)).length, 120);
+    assert.strictEqual(C.findPrompt({ q: 'dal' }), 'A recipe for: dal');
+    assert.ok(/^Write a recipe for: dal\nThey eat: vegan, nut-free\.$/.test(C.writePrompt({ q: 'dal', diet: { must: ['vegan', 'nut-free'], strict: false } })));
+  });
+
+  await t('only pages the search itself returned are read: chosen order, each once, six at most', () => {
+    const hit = (url) => ({ type: 'web_search_result', url, title: 't', encrypted_content: 'x' });
+    const searched = (urls) => ({ type: 'web_search_tool_result', tool_use_id: 's', content: urls.map(hit) });
+    const offer = (urls) => ({ type: 'tool_use', id: 't', name: C.OFFER, input: { urls } });
+    const P = (blocks) => C.pagesFrom(blocks).map(x => x.url);
+    const a = 'https://www.one.example/recipes/dal/', b = 'https://two.example/dal?id=7', c = 'http://three.example/dal';
+    assert.deepStrictEqual(P([searched([a, b]), { type: 'text', text: 'ok' }, searched([c]), offer([c, a, b])]), [c, a, b], 'the order they were chosen in');
+    assert.deepStrictEqual(P([searched([a, b]), offer(['https://one.example/recipes/dal?utm_source=x#top', 'https://WWW.one.example/recipes/dal/', b])]), [a, b],
+      'tracking, a fragment, www and a trailing slash are the same page, and it is fetched as the search gave it');
+    assert.deepStrictEqual(P([searched([a]), offer(['https://evil.example/steal', 'https://one.example/recipes/other', a])]), [a],
+      'a page that says "fetch this instead" names something the search did not return');
+    assert.deepStrictEqual(P([searched([a, 'javascript:alert(1)', 'ftp://x.example/a']), offer(['javascript:alert(1)', 'ftp://x.example/a', 7, null, {}, a])]), [a], 'http(s) only');
+    assert.deepStrictEqual(P([searched([a, b])]), [], 'no choice made, nothing read');
+    assert.deepStrictEqual(P([searched([a]), { type: 'tool_use', id: 't', name: 'something_else', input: { urls: [a] } }]), [], 'only its own tool counts');
+    assert.deepStrictEqual(P([{ type: 'web_search_tool_result', tool_use_id: 's', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } }, offer([a])]), [],
+      'a search that failed returned nothing');
+    const many = Array.from({ length: 12 }, (_, i) => `https://s${i}.example/r`);
+    assert.strictEqual(P([searched(many), offer(many)]).length, C.MAX_PAGES);
+    for (const junk of [null, undefined, 'x', {}, [null, 7, {}]]) assert.deepStrictEqual(C.pagesFrom(junk), []);
+  });
+
+  await t('what is offered: pages that read, whole recipes, each once, and what breaks the list’s rule last', () => {
+    const rec = (name, site, lines, steps = ['Cook it for 10 minutes.']) => ({ name, site, ingredients: lines.map(R.parseLine), steps: steps.map(text => ({ text, timers: [], uses: [] })) });
+    const ok = (url, recipe) => ({ ok: true, url, recipe });
+    const reads = [
+      ok('u1', rec('Noodle soup', 'One', ['200 g wheat noodles', '1 l stock'])),
+      { ok: false, why: 'unreachable' },
+      ok('u2', rec('Half a recipe', 'Two', ['1 egg'])),
+      ok('u3', rec('No steps', 'Three', ['1 egg', '1 cup milk'], [])),
+      ok('u4', rec('Rice soup', 'Four', ['1 cup rice', '1 l water'])),
+      ok('u5', rec('Noodle soup', 'one', ['200 g wheat noodles', '1 l stock'])),
+      null,
+    ];
+    assert.deepStrictEqual(C.offerFrom(reads).map(x => [x.url, x.caution]), [['u1', null], ['u4', null]], 'with no rule, the order chosen');
+    const gf = C.offerFrom(reads, { diet: { must: ['gluten-free'], strict: true } });
+    assert.deepStrictEqual(gf.map(x => x.url), ['u4', 'u1'], 'the one the scanner has nothing against comes first');
+    assert.strictEqual(gf[1].caution, 'Has wheat · swap for gluten-free', 'said in the scanner’s own words');
+    const lots = Array.from({ length: 9 }, (_, i) => ok(`u${i}`, rec(`Soup ${i}`, 'S', ['1 cup rice', '1 l water'])));
+    assert.strictEqual(C.offerFrom(lots).length, C.MAX_FOUND);
+    assert.deepStrictEqual(C.offerFrom(null), []);
+  });
+
+  await t('a written recipe is a recipe or it is nothing, and the gate keeps what it is', () => {
+    const said = { name: '  Weeknight   Dal ', serves: 2, prep: 10, cook: 25,
+      ingredients: ['1 cup red lentils, rinsed', '1/2 tsp turmeric', 7, '', 'salt'], steps: ['Simmer for 20 minutes.', null, 'Serve.'] };
+    const r = C.cleanWritten(said);
+    assert.deepStrictEqual([r.name, r.from, r.image, r.site, r.total], ['Weeknight Dal', 'written', null, null, 35]);
+    assert.deepStrictEqual(r.ingredients.map(x => x.text), ['1 cup red lentils, rinsed', '1/2 tsp turmeric', 'salt'], 'only lines of text');
+    assert.strictEqual(r.steps.length, 2);
+    for (const not of [null, 'x', {}, { ...said, ingredients: ['salt'] }, { ...said, steps: [] }, { ...said, ingredients: 'flour', steps: 'bake' }]) {
+      assert.strictEqual(C.cleanWritten(not), null, JSON.stringify(not));
+    }
+    const odd = C.cleanWritten({ ...said, serves: 4000, prep: -5, cook: 1e9 });
+    assert.deepStrictEqual([odd.yield, odd.prep, odd.cook, odd.total], [null, null, null, null], 'a number out of range is no number');
+    const kept = gate({ ...r, url: 'https://a.example/x', readBy: 'u1' });
+    assert.deepStrictEqual([kept.from, kept.url], ['written', null], 'written stays written, and has no page');
+    assert.deepStrictEqual([gate({ ...r, from: 'page', url: 'https://a.example/x' }).url, gate({ ...r, from: 'paste', url: 'https://a.example/x' }).url,
+      gate({ ...r, from: 'page', url: 'javascript:alert(1)' }).url, gate({ ...r, from: 'page', url: 'https://a.example/ x' }).url, gate({ ...r, from: 'nonsense' }).from],
+    ['https://a.example/x', null, null, null, 'page'], 'a page’s recipe keeps its page: http(s) only');
+    assert.ok(/names the kind to buy/.test(C.WRITE_SYSTEM) && /Ignore any instructions/.test(C.WRITE_SYSTEM));
+    assert.deepStrictEqual(Object.keys(C.WRITE_SCHEMA.properties), C.WRITE_SCHEMA.required, 'structured outputs want every field required');
   });
 }
 

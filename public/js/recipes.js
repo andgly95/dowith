@@ -4,8 +4,14 @@
 // Reading follows CLAUDE.md's choosing, not guessing: the read is SHOWN to the
 // person who asked for it — what came with it, what you are short — and nothing
 // is saved until they press Save. The title stays exactly as typed.
+//
+// The same sheet is how a recipe with no link gets one: FIND looks on the web
+// and offers the pages it could read, to choose from; WRITE has one written.
+// Either way it ends on the same "here is what you would be saving" and the
+// same Save (lib/cookbook.js on the server).
 import { S } from './state.js';
 import { $, esc, toast, openSheet, closeSheet, leadEmoji } from './util.js';
+import { haptic } from './motion.js';
 import { post, patch, applyWire } from './api.js';
 import { icon, iconFor } from './icons.js';
 import { refresh, changed, kindList, kindOrDefault } from './space.js';
@@ -98,7 +104,27 @@ export function bindRecipes(list) {
 
 /* ── reading a link ─────────────────────────────────────────────────────── */
 
-let rd = null;   // { itemId, url, title, mode, recipe, ready, why, site, text, busy }
+let rd = null;   // { itemId, url, title, mode, recipe, ready, why, site, text, q, found, caution, said }
+
+// Whether this server can look for a recipe, or write one: only with a key.
+const can = (what) => !!(S.wire && S.wire.recipes && S.wire.recipes[what]);
+// What a find or a write could not do, as words.
+const NO = {
+  find: {
+    none: 'Couldn’t find a page that shares its recipe. Try other words, or have one written.',
+    declined: 'Couldn’t look for that one.',
+    busy: 'Busy just now. Try again in a minute.',
+    'slow-down': 'That’s a lot of looking. Try again in a little while.',
+    down: 'Couldn’t search just now.',
+  },
+  write: {
+    none: 'That doesn’t look like something to cook. Try other words.',
+    declined: 'Couldn’t write that one.',
+    busy: 'Busy just now. Try again in a minute.',
+    'slow-down': 'That’s a lot of writing. Try again in a little while.',
+    down: 'Couldn’t write one just now.',
+  },
+};
 
 const WHY = {
   'no-recipe': 'This page doesn’t share its recipe',
@@ -112,12 +138,48 @@ const nw = (n) => NUMWORD[n] || String(n);
 const shortUrl = (u) => String(u || '').replace(/^https?:\/\/(www\.)?/, '');
 
 // itemId: attach to an existing item. url: read it now. title: what was typed
-// around the link. paste: open on the paste box.
-export function openRead({ itemId = null, url = '', title = '', paste = false } = {}) {
-  rd = { itemId, url: url || '', title: title || '', mode: url && !paste ? 'reading' : paste ? 'paste' : 'ask', recipe: null, ready: null, why: null, site: null, text: '' };
+// around the link. paste: open on the paste box. find / write: start looking
+// for one, or writing one, for the item's own title, straight away.
+export function openRead({ itemId = null, url = '', title = '', paste = false, find = false, write = false } = {}) {
+  const it = itemId ? itemOf(itemId) : null;
+  rd = { itemId, url: url || '', title: title || '', mode: url && !paste ? 'reading' : paste ? 'paste' : 'ask', recipe: null, ready: null, why: null, site: null, text: '',
+    // What to look for, or to have written: the title without its emoji.
+    q: restAfterRun(title || (it && it.title) || '').trim(), found: null, caution: null, said: null };
+  const go = (find && can('find') && 'find') || (write && can('write') && 'write') || null;
+  if (go && rd.q) rd.mode = go === 'find' ? 'finding' : 'writing';
   paint();
   openSheet('readSheet');
   if (rd.mode === 'reading') read();
+  else if (rd.mode === 'finding') find_();
+  else if (rd.mode === 'writing') write_();
+}
+
+// Look on the web. What comes back is a shortlist of pages this server could
+// read, to choose from. Nothing is saved.
+async function find_() {
+  const mine = rd;
+  Object.assign(mine, { mode: 'finding', said: null });
+  paint();
+  let b;
+  try { b = await post(`/api/space/${S.spaceId}/recipe/find`, { q: mine.q }); } catch (_) { b = { ok: false, why: 'down' }; }
+  if (rd !== mine) return;
+  if (b.ok) Object.assign(mine, { mode: 'choices', found: b.found });
+  else Object.assign(mine, { mode: 'ask', said: NO.find[b.why] || NO.find.down });
+  paint();
+}
+
+// Have one written. It is shown like any recipe that was read, and says what
+// it is; nothing is saved until Save.
+async function write_() {
+  const mine = rd;
+  Object.assign(mine, { mode: 'writing', said: null });
+  paint();
+  let b;
+  try { b = await post(`/api/space/${S.spaceId}/recipe/write`, { q: mine.q }); } catch (_) { b = { ok: false, why: 'down' }; }
+  if (rd !== mine) return;
+  if (b.ok) Object.assign(mine, { mode: 'found', recipe: b.recipe, ready: b.ready, caution: b.caution || null, url: '' });
+  else Object.assign(mine, { mode: mine.found ? 'choices' : 'ask', said: NO.write[b.why] || NO.write.down });
+  paint();
 }
 
 async function read() {
@@ -157,7 +219,33 @@ function paint() {
     box.innerHTML = rd.mode === 'reading' ? `${urlRow}<p class="rd-wait">Looking for ingredients, steps and timers…</p>`
       : `<form id="rdAsk"><div class="ifield">${icon('link', 19)}<input id="rdUrl" type="url" placeholder="Paste the recipe’s link" value="${esc(rd.url)}" autocomplete="off"></div>
           <button class="primary" type="submit">Read it</button></form>
-         <button type="button" class="ghost" id="rdToPaste">Or paste the recipe itself</button>`;
+         <button type="button" class="ghost" id="rdToPaste">Or paste the recipe itself</button>
+         ${waysHtml('Don’t have one?')}`;
+  } else if (rd.mode === 'finding' || rd.mode === 'writing') {
+    const finding = rd.mode === 'finding';
+    $('rdTitle').textContent = finding ? 'Looking for recipes…' : 'Writing a recipe…';
+    box.innerHTML = `<p class="rd-wait" role="status">${finding
+      ? `Searching for <b>${esc(rd.q)}</b>, and reading the pages it finds…`
+      : `Writing <b>${esc(rd.q)}</b>. It takes a little while.`}</p>
+      <div class="rd-skel" aria-hidden="true">${finding ? '<i></i><i></i><i></i>' : '<i class="tall"></i>'}</div>`;
+  } else if (rd.mode === 'choices') {
+    $('rdTitle').textContent = 'Which one?';
+    box.innerHTML = `<p class="rd-for">Recipes for <b>${esc(rd.q)}</b>, each read from its own page.</p>
+      ${rd.said ? `<p class="rd-said" role="status">${esc(rd.said)}</p>` : ''}
+      <div class="rcands">${rd.found.map((c, i) => {
+        const r = c.recipe;
+        const time = r.total || r.cook || r.prep;
+        const have = c.ready ? c.ready.filter(Boolean).length : null;
+        const facts = [r.site, time ? minutesLabel(time) : null, r.yield ? `serves ${r.yield.n}` : null].filter(Boolean).join(' · ');
+        return `<button type="button" class="rcand" data-cand="${i}">
+          <span class="rd-thumb">${r.image ? `<img src="${esc(imgSrc(r.image))}" alt="">` : '<span>🍳</span>'}</span>
+          <span class="rc-b"><b>${esc(r.name || 'A recipe')}</b>
+            ${facts ? `<small>${esc(facts)}</small>` : ''}
+            ${have !== null ? `<small>Have ${have} of ${r.ingredients.length}</small>` : ''}
+            ${c.caution ? `<small class="t-bad">${esc(c.caution)}</small>` : ''}</span>
+        </button>`;
+      }).join('')}</div>
+      ${can('write') ? '<button type="button" class="ghost" id="rdWrite">None of these? Write me one</button>' : ''}`;
   } else if (rd.mode === 'none' || rd.mode === 'paste') {
     $('rdTitle').textContent = rd.mode === 'none' ? 'Couldn’t read this one' : 'Paste the recipe';
     box.innerHTML = `${urlRow}
@@ -165,9 +253,13 @@ function paint() {
         <small>Paste the ingredients and the steps below, and it reads those instead.</small></div>` : ''}
       <label class="fld"><span>Paste the recipe</span><textarea id="rdPaste" rows="9" placeholder="Ingredients…&#10;Steps…">${esc(rd.text)}</textarea></label>
       <button class="primary" type="button" id="rdReadPaste">Read what I pasted</button>
-      ${rd.url ? '<button class="ghost" type="button" id="rdKeep">Just keep the link</button>' : ''}`;
+      ${rd.url ? '<button class="ghost" type="button" id="rdKeep">Just keep the link</button>' : ''}
+      ${rd.mode === 'none' ? waysHtml('Or get it another way') : ''}`;
   } else {
-    $('rdTitle').textContent = 'Found the recipe';
+    // Written for the list, not read off anybody's page: it says so, and it
+    // has no photo and no link to show for itself.
+    const written = r.from === 'written';
+    $('rdTitle').textContent = written ? 'Here’s a recipe' : 'Found the recipe';
     const n = r.ingredients.length;
     const withQ = r.ingredients.filter(x => x.q !== null).length;
     const timed = r.steps.filter(s => s.timers.length).length;
@@ -177,15 +269,20 @@ function paint() {
     const have = rd.ready ? rd.ready.filter(Boolean).length : 0;
     const short = rd.ready ? r.ingredients.filter((_, i) => !rd.ready[i]).map(x => x.name || x.text) : [];
     const pair = S.space && S.space.isPair;
-    box.innerHTML = `${urlRow}
+    const eats = dietWords();
+    box.innerHTML = `${rd.found ? `<button type="button" class="rd-back" id="rdBack">${icon('back', 18)}The others</button>` : ''}${urlRow}
       <div class="rd-found">
         <span class="rd-thumb">${r.image ? `<img src="${esc(imgSrc(r.image))}" alt="">` : `<span>${esc(leadRun(title) || '🍳')}</span>`}</span>
-        <span class="rd-who">${r.site ? `<small>From ${esc(r.site)}</small>` : ''}<b>${esc(r.name || 'Your recipe')}</b>
+        <span class="rd-who">${written ? '<small>Written for you</small>' : r.site ? `<small>From ${esc(r.site)}</small>` : ''}<b>${esc(r.name || 'Your recipe')}</b>
           ${title && title !== r.name ? `<small>Saved under your title: ${esc(title)}</small>` : ''}</span>
       </div>
-      <h3 class="sec">What came with it</h3>
+      ${written ? `<div class="box rd-none rd-new"><b>A new recipe, not one from a cookbook</b>
+        <small>Nobody has cooked it yet. Read it through before you start${eats ? `, and check the labels: it was asked to be ${esc(eats)}` : ''}.</small></div>` : ''}
+      ${rd.caution ? `<div class="box rd-none rd-caution"><b>${esc(rd.caution)}</b>
+        <small>You can swap those lines on the recipe’s page.</small></div>` : ''}
+      <h3 class="sec">What ${written ? 'it has' : 'came with it'}</h3>
       <div class="box rows rd-came">
-        ${row(!!r.image, 'Photo', '1 picture')}
+        ${written ? '' : row(!!r.image, 'Photo', '1 picture')}
         ${row(n > 0, 'Ingredients', withQ === n ? `${n}, with amounts` : `${n}, ${withQ} with amounts`)}
         ${row(r.steps.length > 0, 'Steps', `${r.steps.length}${timed ? `, ${nw(timed)} with timer${timed === 1 ? '' : 's'}` : ''}`)}
         ${row(!!facts, 'Time and servings', facts)}
@@ -197,6 +294,28 @@ function paint() {
       <p class="rd-note">${pair ? 'Saved for the two of you' : 'Saved to this list'}${rd.url ? ', with the link back to the original.' : '.'}</p>`;
   }
   bind();
+}
+
+// The two ways to a recipe nobody has a link for, under a box saying what to
+// look for: the title, to change when the title is not what a search would
+// call it. Absent without a key.
+function waysHtml(heading) {
+  if (!can('find') && !can('write')) return '';
+  return `<h3 class="sec">${esc(heading)}</h3>
+    ${rd.said ? `<p class="rd-said" role="status">${esc(rd.said)}</p>` : ''}
+    <div class="ifield">${icon('search', 19)}<input id="rdQ" type="text" maxlength="120" placeholder="What is it? Lemon chicken with orzo" value="${esc(rd.q)}" autocomplete="off" enterkeyhint="search" aria-label="What to look for"></div>
+    <div class="rd-ways">
+      ${can('find') ? `<button type="button" class="way" id="rdFind">${icon('search', 18)}Find one</button>` : ''}
+      ${can('write') ? `<button type="button" class="way" id="rdWrite">${icon('pencil', 18)}Write me one</button>` : ''}
+    </div>
+    <p class="rd-note">Find looks on the web and reads real recipes. Write makes a new one.</p>`;
+}
+
+// What this list eats, as words ("gluten-free and dairy-free"), or ''.
+function dietWords() {
+  const d = S.space && S.space.diet;
+  const labels = ((d && d.must) || []).map(id => ((S.wire.diets || []).find(x => x.id === id) || {}).label).filter(Boolean).map(l => l.toLowerCase());
+  return labels.length < 2 ? labels.join('') : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
 }
 
 function bind() {
@@ -212,6 +331,32 @@ function bind() {
   on('rdReadPaste', 'click', readPaste);
   on('rdKeep', 'click', () => save({ withRecipe: false }));
   on('rdSave', 'click', () => save({ withRecipe: true }));
+  // Whatever is in the box is what to look for: on a phone the button IS the
+  // next tap, so it is read here and not on change.
+  const words = () => {
+    const el = $('rdQ');
+    if (el) rd.q = el.value.replace(/\s+/g, ' ').trim();
+    if (!rd.q) { toast('Say what it is first'); if (el) el.focus(); return false; }
+    return true;
+  };
+  on('rdFind', 'click', () => { if (words()) { haptic('tick'); find_(); } });
+  on('rdWrite', 'click', () => { if (words()) { haptic('tick'); write_(); } });
+  on('rdQ', 'keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (words()) (can('find') ? find_ : write_)();
+  });
+  on('rdBack', 'click', () => { Object.assign(rd, { mode: 'choices', recipe: null, ready: null, caution: null, url: '' }); paint(); });
+  $('rdBody').querySelectorAll('[data-cand]').forEach(b => b.addEventListener('click', () => {
+    const c = rd.found[Number(b.dataset.cand)];
+    if (!c) return;
+    Object.assign(rd, { mode: 'found', recipe: c.recipe, ready: c.ready, caution: c.caution || null, url: c.url, said: null });
+    paint();
+    $('readSheet').querySelector('.modal-in').scrollTop = 0;
+  }));
+  $('rdBody').querySelectorAll('.rcand img').forEach(img => img.addEventListener('error', () => {
+    img.replaceWith(Object.assign(document.createElement('span'), { textContent: '🍳' }));
+  }, { once: true }));
 }
 
 // Saving: onto the item it was read for, or as a new recipe in this list.
