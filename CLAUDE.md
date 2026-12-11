@@ -17,12 +17,13 @@ Same shape as `~/workout` and `~/trips`:
 
 - **Runtime:** Node.js v22, no build step — `node server.js` is production
 - **Server:** Express, thin `server.js` + CommonJS modules in `lib/`
-- **Store:** single JSON file (`data/store.json`), and recipe photos in `data/img/` (see *Recipes*)
+- **Store:** single JSON file (`data/store.json`), recipe-site photos in `data/img/` (see *Recipes*)
+  and people's own photos in `data/photos/` (see *A photo of it*)
 - **Frontend:** vanilla JS ES modules in `public/js/` + plain HTML/CSS
 - **Auth:** Google Sign-In and/or Cloudflare Access — **ported wholesale from
   `~/workout`** (`lib/auth.js`, `lib/cfaccess.js`, `lib/config.js`). It is tested
   there and this is not the place to have a second opinion about sessions.
-- **Tests:** `npm test` — 241 tests + a headless-chromium check
+- **Tests:** `npm test` — 246 tests + a headless-chromium check
 
 ## The model
 
@@ -30,11 +31,12 @@ Same shape as `~/workout` and `~/trips`:
 space = { id, name, memberIds: [...], createdBy, createdAt, diet? }   // diet: see What a list eats
 item  = { id, spaceId, authorId, title, notes, visibility, tags,
           mod: { place?, link?, watch? }, done, doneAt, doneBy,
-          when?, plannedBy?, visit?, cooked?, editedBy?, ideaBy?, createdAt, updatedAt }
+          when?, plannedBy?, visit?, cooked?, photos?, editedBy?, ideaBy?, createdAt, updatedAt }
 mod.place = { name, lat, lon, address, area?, what?, osm? }   // area/what/osm only with a pin
 visit     = { book, again: 'soon'|'maybe'|'once'|null, memory } // see Places
 mod.recipe = { name, site, image, yield, prep, cook, total, ingredients[], steps[], from, url, readAt, readBy }  // from: page | paste | written
 cooked    = [{ at, by, again, tweaks }]                          // see Recipes
+photos    = [{ name, by, at }]                                   // oldest first, ≤12; see A photo of it
 swaps     = { [ingredientIndex]: { use, amount, ratio, needs[], note, why, suggested, of, by, at } } // see Swaps
 state.kitchens[uid] = { pantry: { [key]: { name, state, aisle, by, at } }, buy: [...] }
 state.questions[pairKey] = { zone, decks: {[uid]: kinds}, remind: {[uid]: 'HH:MM'}, paused, pauses, startedOn,
@@ -1034,6 +1036,8 @@ the list closes up.
   (`doneLanded()`), so the row that left has somewhere it went to. Made it does the same.
 - **Made it and We went here get the same moment** (below): they are this app's other
   two ways of finishing something, and both used to end in a toast or a plain redraw.
+- **After the tick, a pill offers a photo of it** for seven seconds (see *A photo of
+  it*). That is an action, not a caption: nothing explains the tick, still.
 
 ## Motion and touch (`public/js/motion.js`, `util.js`)
 
@@ -1291,9 +1295,76 @@ That is the whole argument for the feature, and it cost almost nothing —
   already done, and you don't type into a map.
 - The month is a heading, not a container — same reasoning as the group headings in
   trips.
+- A row that has photos wears its newest as its tile, and on Recipes the record is the
+  recipe book (see *A photo of it*).
 - **`.items[hidden]{display:none}` is load-bearing.** An author `display` beats the
   UA `[hidden]` rule, so switching to the map left the entire list sitting above
   it. Asserted by LAYOUT in `client-check.js`, because the property said it was fine.
+
+## A photo of it (`lib/photos.js`, `public/js/photos.js`, `data/photos/`)
+
+Anything that is done can carry photos of it: the bowling night, the gallery, how the
+ragu turned out. Up to twelve on a thing, oldest first in `item.photos`, each
+`{ name, by, at }`. They are part of the record, like `visit.memory` and `cooked`:
+
+- **Only once it is done** (409 before), and **un-ticking keeps them** — they come back
+  when it is ticked again, as the cooked history does.
+- **Anyone who can see the thing may add one** (the `complete` right, like ticking it
+  off). **Whoever added a photo takes it down; so does whoever may edit the thing**
+  (its author, a list admin). Somebody else's photo on somebody else's idea is a 403.
+- **A PATCH neither sets nor loses them**, and creating an item with `photos` in the
+  body ignores it. `items.addPhoto` / `removePhoto` are the only writers.
+
+**Kept apart from recipe-site photos, on purpose.** `data/img/` holds pictures a web
+page published, content-addressed and served by `GET /api/img/:name` to anyone signed
+in — fine for a food blog's hero shot. A photo somebody took is theirs, of their
+evening, so it goes in `data/photos/` under a **random** 32-hex name and is served
+**only** by `GET /api/item/:id/photo/:name`, which runs the item through `myItem` first
+and then checks that THIS item lists that name. So a private thing's photo is a 404 to
+the other person in the list, one item's address cannot fetch another's file, and
+`/api/img/` cannot reach the folder at all. `photos.of()` drops any stored name that is
+not the shape `save()` makes, so a hand-edited store cannot point the route at a file
+outside the folder.
+
+- **The phone shrinks it before sending** (`shrink()`: 1600px on the long edge, JPEG
+  0.85, drawn through a canvas — which also drops EXIF, and with it where the photo was
+  taken). The body IS the image; the server sniffs the bytes (`img.sniff`), caps it at
+  6 MB and answers `not a photo` for anything else. Sixty an hour each.
+- **On the wire** (`photosWire`): `{ name, at, mine, canRemove, by?, byName? }` — the
+  name only where `SP.nameable` allows it, as everywhere else.
+- Deleting a thing deletes its files; the daily sweep (with the recipe-photo one)
+  removes any file no item lists and that is over a day old.
+
+Where it shows:
+
+- **The offer.** Ticking something off is one tap and stays one tap; for seven seconds
+  afterwards a pill above the composer says *Add a photo* (`offerPhoto`). It is an
+  action, not a caption — the tick's own animation still says what happened. Not for a
+  film or a show (nobody photographs the telly), and Made it has its own.
+- **Made it** has a *How did it turn out?* card. What you choose there is held on the
+  screen (up to four) and sent after the cooked record lands, so a photo that fails
+  never un-makes dinner.
+- **Done together**: a row with photos wears its newest as its tile, the same 44px
+  square the emoji had; tapping it opens the viewer. The image is laid OVER the tile,
+  not in its grid — a portrait photo in an auto grid row keeps its own height and
+  hangs out of the bottom. The browser check measures it.
+- **The strip** (`stripHtml` / `bindStrip`) on the item sheet, the place page and the
+  recipe page: an *Add* tile, then the photos newest first. Absent on a thing that is
+  not done and has none. On a `public` item it says who else sees them.
+- **The viewer** (`#photoView`): one photo large, whose it is and when, swipe or arrow
+  keys to the next, the bin only where `canRemove`.
+- One hidden `<input type=file>` (`#photoPick`) serves all of them, and `pick()` must be
+  called **inside the tap**: a phone opens its picker only for a gesture.
+
+### The recipe book
+
+The Done side of Recipes is the book: *Our recipe book* (or *Your*), a card per recipe
+made, newest first, under its own photo — else the recipe site's, else its emoji — with
+"Made twice · last Nov 17" and what was said about making it again. The shelf of
+recipes still to make gets a **Recipe book** row beside Pantry and To buy once anything
+is in it ("3 made · 2 photos", the latest covers), and a made recipe's page leads with
+your photo rather than the site's. Nothing is stored for any of this: it is `done`,
+`cooked` and `photos`, read back.
 
 ## Nudges
 
@@ -1463,6 +1534,9 @@ the suites only, which serve fixtures from localhost.
 
 ### Photos (`lib/img.js`, `data/img/`)
 
+The RECIPE SITE's photo, that is. A photo somebody took of what they made is a different
+thing with a different rule: see *A photo of it*.
+
 Downloaded once, never hotlinked (that hands every viewer's IP to the site and breaks
 when it moves): image/* only, the type **sniffed from the bytes** (JPEG, PNG, WebP),
 content-addressed `<24 hex>.<ext>`, served by `GET /api/img/:name` behind the sign-in
@@ -1496,7 +1570,8 @@ guard, immutable. A daily sweep deletes what no item references and is a day old
 - **Made it** (`POST /api/item/:id/cooked`, ≤20 kept) records would-you-again and tweaks
   and ticks it off; "Ran out" chips set those pantry entries Out. In Done together it
   reads "Made Nov 17 · Can't wait"; un-ticking keeps the history. Arriving at Made it,
-  and tapping Done, are both moments (see *Motion and touch*); there is no toast.
+  and tapping Done, are both moments (see *Motion and touch*); there is no toast. A photo
+  chosen there goes up after the record lands, and it is in the recipe book (*A photo of it*).
 - **The kitchen** is a pushed screen: pantry by aisle (a small table; a wrong aisle is
   cosmetic) with Have → Low → Out; To buy grouped by recipe plus *Running low*. A ticked
   row is struck through and becomes Have **when you leave the screen** (or the app).
@@ -1930,7 +2005,10 @@ hard. So lookups are serialised behind a single queue, the cache is checked agai
 | `POST /api/space/:id/question/settings {decks?, remind?, zone?, paused?}` | your own kinds and reminder; the pause is both of yours |
 | `GET /api/space/:id/question/history?before=` | every question so far, newest first — **never a Spicy day** |
 | `GET /api/kitchen/:uid` · `POST …/pantry` · `POST …/buy` | a kitchen — yours or a pair partner's, else 404 |
-| `GET /api/img/:name` | a recipe photo, signed in, immutable |
+| `GET /api/img/:name` | a recipe SITE's photo, signed in, immutable |
+| `POST /api/item/:id/photo` | a photo of it — the raw image as the body; anyone who can see it, once it is done (409), twelve at most (409 `full`) |
+| `GET /api/item/:id/photo/:name` | that photo, to whoever can see the item — else 404 |
+| `DELETE /api/item/:id/photo/:name` | take it down — whoever added it, or whoever may edit the item (else 403) |
 | `POST /api/push/subscribe` · `/unsubscribe` · `/test` | nudges |
 
 `mySpace()` and `myItem()` resolve from the session plus a membership/visibility

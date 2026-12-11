@@ -76,6 +76,8 @@ const UI = {
   x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
   share: '<path d="M12 14.6V3.8M8.2 7.4L12 3.8l3.8 3.6"/><path d="M7 10.6H5.8v9h12.4v-9H17"/>',
   search: '<circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.4 15.4l4.6 4.6"/>',
+  // A camera: the body, the bump for the viewfinder, the lens.
+  camera: '<path d="M4.4 8.4h3l1.4-2.2h6.4l1.4 2.2h3a1.6 1.6 0 0 1 1.6 1.6v7.8a1.6 1.6 0 0 1-1.6 1.6H4.4a1.6 1.6 0 0 1-1.6-1.6V10a1.6 1.6 0 0 1 1.6-1.6z"/><circle cx="12" cy="13.6" r="3.4"/>',
 };
 
 export const icon = (name, size = 20, sw = 1.8) => `<svg viewBox="0 0 24 24" aria-hidden="true" width="${size}" height="${size}"

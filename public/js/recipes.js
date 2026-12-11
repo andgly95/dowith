@@ -17,6 +17,7 @@ import { icon, iconFor } from './icons.js';
 import { refresh, changed, kindList, kindOrDefault } from './space.js';
 import { getKitchen, openKitchen, pantryCount, buyCount } from './kitchen.js';
 import { imgSrc, minutesLabel, openRecipe, repaintRecipe, currentRecipe } from './recipe.js';
+import { coverOf, photoSrc, photosOf } from './photos.js';
 
 const me = () => S.wire && S.wire.me && S.wire.me.id;
 export const cookKindId = () => (kindList().find(k => k.cook) || {}).id || 'recipe';
@@ -39,15 +40,73 @@ const restAfterRun = (title) => {
 
 /* ── the shelf ──────────────────────────────────────────────────────────── */
 
-export function tilesHtml() {
+// `made` is what has been cooked (the done recipes): once there is one, the
+// recipe book has a row of its own under the tiles — the same place the Done
+// together toggle goes, said by name where somebody looking for it will look.
+export function tilesHtml(made = []) {
   const k = S.kitchens && S.kitchens[me()];
   const n = (x) => (k ? `${x} ${x === 1 ? 'thing' : 'things'}` : '…');
+  const covers = made.map(it => ({ it, p: coverOf(it) })).filter(x => x.p).slice(0, 3);
+  const shots = made.reduce((a, it) => a + photosOf(it).length, 0);
   return `<div class="ktiles">
     <button type="button" class="ktile" data-kitchen="pantry"><i class="sage">${icon('basket', 22)}</i>
       <span><b>Pantry</b><small data-kcount="pantry">${n(pantryCount(k))}</small></span></button>
     <button type="button" class="ktile" data-kitchen="buy"><i class="coral">${icon('list', 22)}</i>
       <span><b>To buy</b><small data-kcount="buy">${n(buyCount(k))}</small></span></button>
+  </div>${made.length ? `<button type="button" class="kbook" data-book>
+    <i class="sage">${icon('book', 22)}</i>
+    <span class="kb-t"><b>Recipe book</b><small>${made.length} made${shots ? ` · ${shots} photo${shots === 1 ? '' : 's'}` : ''}</small></span>
+    ${covers.length ? `<span class="kb-shots" aria-hidden="true">${covers.map(x => `<img src="${esc(photoSrc(x.it, x.p))}" alt="" loading="lazy">`).join('')}</span>` : ''}
+    <span class="kb-go" aria-hidden="true">${icon('chev', 18)}</span>
+  </button>` : ''}`;
+}
+
+/* ── the recipe book ────────────────────────────────────────────────────── */
+
+const AGAIN = { soon: 'Can’t wait to make it again', maybe: 'Maybe again someday', once: 'Once was enough' };
+const madeDay = (ts) => new Date(ts).toLocaleDateString('en-US',
+  { month: 'short', day: 'numeric', ...(new Date(ts).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+
+// What you have made, as a book: each recipe under the picture YOU took of it
+// (the site's until you have one), with how often, when last, and whether
+// again. Most recently made first — the list arrives in that order. The same
+// card as the shelf, so it opens, un-ticks and celebrates the same way.
+export function bookCardHtml(it) {
+  const r = it.mod && it.mod.recipe;
+  const own = coverOf(it);
+  const src = own ? photoSrc(it, own) : r && r.image ? imgSrc(r.image) : null;
+  const run = leadRun(it.title);
+  const cooked = Array.isArray(it.cooked) ? it.cooked : [];
+  const last = cooked.length ? cooked[cooked.length - 1] : null;
+  const when = (last && last.at) || it.doneAt;
+  const times = cooked.length > 1 ? `Made ${cooked.length === 2 ? 'twice' : `${cooked.length} times`} · last ${madeDay(when)}` : when ? `Made ${madeDay(when)}` : 'Made';
+  const n = photosOf(it).length;
+  return `<div class="rcard done book" data-it="${esc(it.id)}">
+    <div class="rtile${src ? ' photo' : ''}${own ? ' own' : ''}" data-open>
+      ${src ? `<img class="fade" src="${esc(src)}" alt="" loading="lazy">` : `<span class="remoji" aria-hidden="true">${
+        run ? esc(run) : iconFor(kindOrDefault(it), 40)}</span>`}
+      ${n > 1 ? `<span class="rsite shots">${icon('camera', 13)}${n}</span>` : !own && r && r.image && r.site ? `<span class="rsite">${esc(r.site)}</span>` : ''}
+      <button class="tick" data-tick aria-label="Not made after all">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 12.4l4.3 4.3L18.6 7.6"/></svg>
+      </button>
+    </div>
+    <div class="rcap" data-open>
+      <b>${esc(r ? it.title : restAfterRun(it.title))}</b>
+      <small>${esc(times)}</small>
+      ${last && AGAIN[last.again] ? `<small class="again ${esc(last.again)}">${esc(AGAIN[last.again])}</small>` : ''}
+    </div>
   </div>`;
+}
+
+export function bookHtml(made, { together = false } = {}) {
+  if (!made.length) {
+    return `<div class="record-empty">Nothing made yet.<br>
+      Cook something and it lands here, with the photo you take of it.</div>`;
+  }
+  const shots = made.reduce((a, it) => a + photosOf(it).length, 0);
+  return `<div class="book-hd"><h2>${together ? 'Our' : 'Your'} recipe book</h2>
+      <p>${made.length} made${shots ? ` · ${shots} photo${shots === 1 ? '' : 's'}` : ''}</p></div>
+    <div class="rgrid">${made.map(bookCardHtml).join('')}</div>`;
 }
 
 export function cardHtml(it, { sectioned = false } = {}) {
@@ -80,7 +139,8 @@ export function cardHtml(it, { sectioned = false } = {}) {
   </div>`;
 }
 
-export function bindRecipes(list) {
+// `book`: the recipe book has no kitchen tiles, so there is no kitchen to fetch.
+export function bindRecipes(list, { book = false } = {}) {
   list.querySelectorAll('[data-kitchen]').forEach(b => b.addEventListener('click', () => openKitchen({ tab: b.dataset.kitchen })));
   list.querySelectorAll('[data-addrec]').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -91,9 +151,10 @@ export function bindRecipes(list) {
     tile.classList.remove('photo');
     img.replaceWith(Object.assign(document.createElement('span'), { className: 'remoji', textContent: '🍳' }));
   }, { once: true }));
+  list.querySelectorAll('.kb-shots img').forEach(img => img.addEventListener('error', () => img.remove(), { once: true }));
   // Your kitchen, for the tiles and the "Have 8 of 11" — fetched once, then
   // kept fresh by whatever changes it.
-  if (!(S.kitchens && S.kitchens[me()])) {
+  if (!book && !(S.kitchens && S.kitchens[me()])) {
     getKitchen(me()).then((k) => {
       const set = (sel, v) => list.querySelectorAll(sel).forEach((el) => { el.textContent = `${v} ${v === 1 ? 'thing' : 'things'}`; });
       set('[data-kcount="pantry"]', pantryCount(k));

@@ -14,6 +14,7 @@ import { icon } from './icons.js';
 import { refresh, changed, doneLanded } from './space.js';
 import { servings, amount, openRecipe, swapLine } from './recipe.js';
 import { setPantry } from './kitchen.js';
+import { pick, addPhotos } from './photos.js';
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
 const AGAIN = [['soon', 'Can’t wait'], ['maybe', 'Maybe someday'], ['once', 'Once was enough']];
@@ -254,6 +255,31 @@ function ensureTicker() {
 
 let again = null;
 let ranOut = new Set();
+// The pictures chosen on this screen, as files: they are sent once Done has
+// ticked the recipe off, because a photo is the record and the server takes
+// one only then. Four is plenty for one dinner.
+let shots = [];
+const MAX_SHOTS = 4;
+
+function paintShots() {
+  const box = $('mdPhotos');
+  for (const im of box.querySelectorAll('img')) URL.revokeObjectURL(im.src);
+  box.classList.toggle('none', !shots.length);
+  box.innerHTML = `${shots.length < MAX_SHOTS ? `<button type="button" class="padd" id="mdAddPhoto">${icon('camera', 22)}<span>${shots.length ? 'Add' : 'Add a photo'}</span></button>` : ''}
+    ${shots.map((f, i) => `<span class="pthumb"><img src="${esc(URL.createObjectURL(f))}" alt=""><button type="button" class="pdrop" data-drop="${i}" aria-label="Not this one">${icon('x', 14, 2.4)}</button></span>`).join('')}`;
+  const add = box.querySelector('#mdAddPhoto');
+  if (add) add.addEventListener('click', async () => {
+    const files = await pick();
+    if (!files.length) return;
+    shots = [...shots, ...files].slice(0, MAX_SHOTS);
+    haptic('tick');
+    paintShots();
+  });
+  box.querySelectorAll('[data-drop]').forEach(b => b.addEventListener('click', () => {
+    shots = shots.filter((_, i) => i !== Number(b.dataset.drop));
+    paintShots();
+  }));
+}
 
 function openMade() {
   const it = itemNow();
@@ -278,6 +304,8 @@ function openMade() {
   $('mdOutBox').hidden = !had.length;
   chips($('mdOut'), had.map(n => [n, n[0].toUpperCase() + n.slice(1)]), v => ranOut.has(v), (v) => { if (ranOut.has(v)) ranOut.delete(v); else ranOut.add(v); });
   $('mdTweaks').value = '';
+  shots = [];
+  paintShots();
   showScreen('scr-made');
   $('scr-made').querySelector('.scroll').scrollTop = 0;
   arrive();
@@ -328,6 +356,9 @@ async function madeIt() {
     for (const name of ranOut) { try { await setPantry(kitchen, name, 'out'); } catch (_) {} }
     forget(it.id);
     for (const [k, t] of timers) if (t.itemId === it.id) { if (t.serverId) del(`/api/timer/${t.serverId}`).catch(() => {}); timers.delete(k); }
+    // Now that it is made, its pictures. One that fails says so and is not
+    // worth un-making dinner for: it can be added from the recipe's page.
+    if (shots.length) { await addPhotos(it.id, shots); shots = []; }
     await shown;
     showScreen('scr-space');
     await refresh();

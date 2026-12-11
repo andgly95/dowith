@@ -10,9 +10,10 @@ import { get, post, patch, del, applyWire } from './api.js';
 import { calendarHtml, dayKey, todayKey, dayLabel, timeLabel } from './calendar.js';
 import { initRose, openRose, peekRose } from './rose.js';
 import { iconFor, icon } from './icons.js';
-import { isPlaceKind, renderPlaces, initPlaces, openPlace, placesTyping, leavePlaces } from './pl.js';
-import { tilesHtml, cardHtml as recipeCardHtml, bindRecipes, initRecipes, openRead, urlIn } from './recipes.js';
-import { openRecipe, initRecipe } from './recipe.js';
+import { isPlaceKind, renderPlaces, initPlaces, openPlace, placesTyping, leavePlaces, repaintPlace } from './pl.js';
+import { tilesHtml, cardHtml as recipeCardHtml, bookHtml, bindRecipes, initRecipes, openRead, urlIn } from './recipes.js';
+import { openRecipe, initRecipe, repaintRecipe } from './recipe.js';
+import { coverOf, photoSrc, photosOf, stripHtml, bindStrip, openPhoto, offerPhoto, hideOffer, onPhotos, initPhotos } from './photos.js';
 import { initSwap } from './swap.js';
 import { loadQuestion, questionCardHtml, bindQuestionCard, initQuestion, openQuestionSettings } from './question.js';
 import { initKitchen } from './kitchen.js';
@@ -57,6 +58,7 @@ export async function openSpace(id) {
   S.spaceId = id;
   S.compose = 'shared';
   leavePlaces();
+  hideOffer();
   tab = 'open';
   kindTab = null;
   pillX = null;   // a new list starts on its first tab; nothing to travel from
@@ -180,10 +182,22 @@ export function tileHtml(it, { by = null, big = false } = {}) {
     by ? `<span class="by">${esc(by)}</span>` : ''}</span>`;
 }
 
+// A thing you did and took a picture of wears the picture where its emoji was:
+// under Done together a row is a memory, and the photo is what it looked like.
+// A button, because it opens the photo; the row's words still open the thing.
+function photoTileHtml(it, { by = null } = {}) {
+  const p = it.done ? coverOf(it) : null;
+  if (!p) return tileHtml(it, { by });
+  const n = photosOf(it).length;
+  return `<button type="button" class="etile photo" data-photo-open aria-label="${n === 1 ? 'Its photo' : `Its ${n} photos`}">
+    <img src="${esc(photoSrc(it, p))}" alt="" loading="lazy" decoding="async">${
+    by ? `<span class="by" aria-hidden="true">${esc(by)}</span>` : ''}</button>`;
+}
+
 export function rowHtml(it, bits, { by = null, sel = false } = {}) {
   const { rest } = leadEmoji(it.title);
   return `<div class="it ${it.done ? 'done' : ''}${sel ? ' sel' : ''}" data-it="${esc(it.id)}">
-    ${tileHtml(it, { by })}
+    ${photoTileHtml(it, { by })}
     <div class="it-bd" data-open>
       <b>${esc(rest)}</b>
       ${it.notes ? `<p>${esc(it.notes)}</p>` : ''}
@@ -316,7 +330,9 @@ export function render() {
   if (tab !== 'sug') leaveSuggest();
   // No Map chip any more: the Places tab is the map. A chip that opened a second,
   // lesser map of the same places was one way too many to get to it.
-  $('spaceCount').textContent = tab === 'done' ? `${doneHere} done together`
+  // A kind that cooks keeps what it made as a book (recipes.js bookHtml).
+  const cooks = !!(kindList().find(k => k.id === kindTab) || {}).cook;
+  $('spaceCount').textContent = tab === 'done' ? (cooks ? `${doneHere} in the book` : `${doneHere} done together`)
     : tab === 'cal' ? 'Across every kind'
       : tab === 'sug' ? 'What to do'
         : `${openHere} ${VERB[kindTab] || 'to do'}`;
@@ -362,7 +378,9 @@ export function render() {
     const seen = inGroup(done, kindTab);
     list.innerHTML = art && seen.length
       ? `<div class="grid">${seen.map(cardHtml).join('')}</div>`
-      : recordHtml(seen);
+      : cooks ? bookHtml(seen, { together })
+        : recordHtml(seen);
+    if (cooks) bindRecipes(list, { book: true });
   } else {
     const shown = inGroup(open, kindTab);
     // A kind that cooks (recipes) is a shelf of cards under the kitchen tiles.
@@ -378,7 +396,8 @@ export function render() {
     // everything was — on Activities only, where an answer can become a thing
     // to do. On a shelf of films or a grid of recipes it was in the way.
     const ask = kindTab === defaultKind() ? questionCardHtml() : '';
-    list.innerHTML = ask + (cook ? tilesHtml() : '') + (!shown.length ? `<div class="empty">${esc(emptyLine())}</div>`
+    list.innerHTML = ask + (cook ? tilesHtml(inGroup(done, kindTab)) : '') + (!shown.length ? `<div class="empty">${esc(cook && inGroup(done, kindTab).length
+      ? 'Everything here is in the book. Add another below.' : emptyLine())}</div>`
       : together ? byIdea(shown).map(g => whoseHd(g) + rows(g.items)).join('')
         : rows(shown));
     bindQuestionCard(list);
@@ -395,7 +414,19 @@ export function render() {
       toggle(id);
     }));
     row.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => openItem(id)));
+    row.querySelectorAll('[data-photo-open]').forEach(b => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openPhoto(id);
+    }));
   });
+  // The recipe book, from its row on the shelf of recipes.
+  list.querySelectorAll('[data-book]').forEach(b => b.addEventListener('click', () => setTab('done')));
+  // A photo taken down on another phone leaves the emoji tile, not a hole.
+  list.querySelectorAll('.etile.photo img').forEach(img => img.addEventListener('error', () => {
+    const row = img.closest('[data-it]');
+    const it = row && S.items.find(x => x.id === row.dataset.it);
+    if (it) img.closest('.etile').outerHTML = tileHtml(it);
+  }, { once: true }));
 
   // A poster that 404s must fall back to the typographic card, not sit there as
   // a broken-image glyph. TMDB paths go stale, art gets pulled, and the network
@@ -1006,6 +1037,10 @@ export async function toggle(id) {
     onChange();
     if (was) closeUp(was);
     if (finishing) doneLanded();
+    // The picture of it, offered for a few seconds (photos.js). Not for a film
+    // or a show: a shelf of posters is ticked through, not photographed.
+    if (finishing && !kindOf(kindOrDefault(it)).art) offerPhoto(id);
+    else hideOffer();
   } catch (e) {
     await shown;              // let it finish rather than yanking it mid-flight
     it.done = !finishing;
@@ -1071,6 +1106,7 @@ export function openItem(id, { generic = false } = {}) {
     },
   });
   paintWhen(it);
+  paintItemPhotos(it);
   // Somebody else's wording is theirs. You can see it and tick it off; you cannot
   // rewrite it — unless the server says you can (an admin, correcting things).
   // `canEdit` is the server's answer, never worked out here.
@@ -1091,6 +1127,16 @@ export function openItem(id, { generic = false } = {}) {
   paintIdea(it);
   paintWhere();
   openSheet('itemSheet');
+}
+
+// The photos of a done thing, at the top of its sheet — and nothing at all
+// before it is done. Redrawn alone when one lands, so whatever is being typed
+// into the rest of the sheet stays typed.
+function paintItemPhotos(it) {
+  const html = stripHtml(it);
+  $('isPhotosFld').hidden = !html;
+  $('isPhotos').innerHTML = html;
+  bindStrip($('isPhotos'));
 }
 
 // "Your idea", "Linnea's idea" — the header line in a sheet.
@@ -1408,6 +1454,16 @@ export function initSpace(changeHandler, backHandler) {
   // travelling, since nothing was chosen.
   window.addEventListener('resize', () => { pillX = null; placePill($('kindNav')); });
   initPlaces();
+  initPhotos();
+  // A photo landed or was taken down: the list, and whichever page is open on it.
+  onPhotos(async (item) => {
+    await refresh();
+    onChange();
+    const it = S.items.find(x => x.id === item.id);
+    if (it && editing === it.id && !$('itemSheet').hidden) paintItemPhotos(it);
+    repaintRecipe();
+    repaintPlace();
+  });
   initRecipes();
   initRecipe();
   initSwap();

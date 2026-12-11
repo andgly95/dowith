@@ -15,6 +15,7 @@ import { getKitchen, setPantry, addToBuy } from './kitchen.js';
 import { openCook, pickUp } from './cook.js';
 import { haptic, fadeIn } from './motion.js';
 import { openSwap } from './swap.js';
+import { coverOf, photoSrc, stripHtml, bindStrip, openPhoto } from './photos.js';
 
 /* ── amounts ────────────────────────────────────────────────────────────── */
 
@@ -180,8 +181,12 @@ function paint() {
   const written = !!(r && r.from === 'written');
   const ways = S.wire && S.wire.recipes ? S.wire.recipes : {};
 
-  const hero = `<div class="rp-hero${r && r.image ? '' : ' bare'}">
-      ${r && r.image ? `<img class="fade" src="${esc(imgSrc(r.image))}" alt="">` : `<span class="rp-emoji" aria-hidden="true">${esc(emoji || '🍳')}</span>`}
+  // The picture at the top is YOURS once you have taken one: how it turned out
+  // in this kitchen, not how it looked on the site. It opens the photos.
+  const own = coverOf(it);
+  const hero = `<div class="rp-hero${own || (r && r.image) ? '' : ' bare'}">
+      ${own ? `<button type="button" class="rp-own" id="rpOwn" aria-label="Your photos of it"><img class="fade" src="${esc(photoSrc(it, own))}" alt=""></button>`
+        : r && r.image ? `<img class="fade" src="${esc(imgSrc(r.image))}" alt="">` : `<span class="rp-emoji" aria-hidden="true">${esc(emoji || '🍳')}</span>`}
       ${src ? `<a class="site-chip" href="${esc(src)}" target="_blank" rel="noopener noreferrer">${esc(site || 'Original')} ↗</a>`
         : written ? '<span class="site-chip plain">Written for you · not tested</span>' : ''}
     </div>`;
@@ -240,6 +245,10 @@ function paint() {
     <div class="box notes">${it.notes ? `<p>${esc(it.notes)}</p>` : ''}${tweaks.map(c => `<p class="tw"><small>${esc(shortDate(c.at))} · ${
       esc(nameOf(c.by))}</small>${esc(c.tweaks)}</p>`).join('')}</div>` : '';
 
+  // Photos of it, once it has been made (photos.js); nothing before.
+  const strip = stripHtml(it);
+  const shots = strip ? `<div class="rp-sec"><h3>Photos</h3></div>${strip}` : '';
+
   const more = `<div class="box rows more">
       <button type="button" class="crow" id="rpEdit"><i>${icon('pencil', 20)}</i><span class="cb"><b>Edit details</b></span><span class="val">${
         esc(`${ideaLine(it)} · ${{ private: 'Just me', shared: 'Us', public: 'Anyone' }[it.visibility] || 'Us'}`)}</span></button>
@@ -253,6 +262,7 @@ function paint() {
     <h2 class="rp-title">${esc(it.title)}</h2>
     <p class="rp-sub">${esc(ideaLine(it))} · ${esc(kindOf(kindOrDefault(it)).label)}${it.when && it.when.date ? ` · planned ${esc(it.when.date)}` : ''}</p>
     ${times.length ? `<div class="rp-times">${times.map(([k, v]) => `<div><small>${k}</small><b>${esc(minutesLabel(v))}</b></div>`).join('')}</div>` : ''}
+    ${shots}
     ${r && r.ingredients.length ? `<div class="box serves">
       <span class="cb"><b>Servings</b><small>Amounts change, times don’t</small></span>
       <button type="button" class="round" id="rpLess" aria-label="Fewer">${icon('minus', 20)}</button>
@@ -280,6 +290,8 @@ function bind(it) {
   const box = $('rpBody');
   fadeIn(box);
   const on = (id, fn) => { const el = box.querySelector(`#${id}`); if (el) el.addEventListener('click', fn); };
+  bindStrip(box);
+  on('rpOwn', () => openPhoto(it.id));
   on('rpLess', () => { stepServings(it, -1); paint(); });
   on('rpMore', () => { stepServings(it, 1); paint(); });
   on('rpRead', () => openRead({ itemId: it.id, url: it.mod && it.mod.link && it.mod.link.url }));

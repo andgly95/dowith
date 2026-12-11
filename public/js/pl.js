@@ -23,6 +23,7 @@ import { createMap } from './map.js';
 import { icon, iconFor } from './icons.js';
 import { dayLabel, timeLabel } from './calendar.js';
 import { wxOf, deg, hourWords } from './wx.js';
+import { stripHtml, bindStrip } from './photos.js';
 import {
   render, refresh, changed, rowHtml, visRow, kindList, kindOf, kindOrDefault,
   kindPicker, ideaControl, whenHint, setTab,
@@ -573,6 +574,11 @@ function paintPage(it, { fresh = false } = {}) {
     $('plVisFld').hidden = !ownVis;
     if (ownVis) visRow($('plVis'), () => editingVis, (v) => { editingVis = v; });
   }
+  // Photos of having been there, in the record (photos.js); nothing before.
+  const strip = stripHtml(it);
+  $('plPhotosFld').hidden = !strip;
+  $('plPhotos').innerHTML = strip;
+  bindStrip($('plPhotos'));
   $('plWhyFld').hidden = been && !it.notes;
   $('plWhy').disabled = !edit;
   $('plMemFld').hidden = !been;
@@ -731,6 +737,11 @@ function hm(t) {
 }
 
 const pageItem = () => (S.items || []).find(x => x.id === page);
+// Something about the open place changed from outside this file (a photo).
+export function repaintPlace() {
+  const it = pageItem();
+  if (it && !$('placeSheet').hidden) paintPage(it);
+}
 
 async function afterWrite(r) {
   if (r && r.state) applyWire(r.state);

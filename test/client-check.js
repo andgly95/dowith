@@ -271,7 +271,7 @@ function connectCdp(wsUrl) {
       }
     });
 
-    await S('Runtime.enable'); await S('Log.enable'); await S('Page.enable'); await S('Network.enable');
+    await S('Runtime.enable'); await S('Log.enable'); await S('Page.enable'); await S('Network.enable'); await S('DOM.enable');
     await S('Network.setBlockedURLs', { urls: ['*tile.openstreetmap.org*'] });
     await S('Emulation.setDeviceMetricsOverride', { width: 430, height: 900, deviceScaleFactor: 2, mobile: true });
 
@@ -292,6 +292,25 @@ function connectCdp(wsUrl) {
       await S('Page.navigate', { url: `${BASE}/` });
       await sleep(2200);
     };
+    // A real JPEG, drawn in the page and written beside the store, and the one
+    // file input handed its files: tap what opens the picker, then answer it.
+    let jpegs = 0;
+    const jpegFile = async (w, h, hue) => {
+      const f = path.join(dir, `shot${++jpegs}.jpg`);
+      const b64 = await evalJs(`(() => { const c = document.createElement('canvas'); c.width = ${w}; c.height = ${h};
+        const x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, ${w}, ${h});
+        g.addColorStop(0, 'hsl(${hue} 70% 55%)'); g.addColorStop(1, 'hsl(${hue + 80} 70% 30%)');
+        x.fillStyle = g; x.fillRect(0, 0, ${w}, ${h}); return c.toDataURL('image/jpeg', 0.9).split(',')[1]; })()`);
+      fs.writeFileSync(f, Buffer.from(b64, 'base64'));
+      return f;
+    };
+    const choose = async (tapExpr, files) => {
+      await evalJs(tapExpr);
+      const { root } = await S('DOM.getDocument');
+      const { nodeId } = await S('DOM.querySelector', { nodeId: root.nodeId, selector: '#photoPick' });
+      await S('DOM.setFileInputFiles', { nodeId, files });
+    };
+    const photoFiles = () => { try { return fs.readdirSync(path.join(dir, 'photos')).filter(n => !n.endsWith('.tmp')); } catch (_) { return []; } };
 
     // ── signed out ──────────────────────────────────────────────────────
     await S('Page.navigate', { url: `${BASE}/` });
@@ -1616,6 +1635,12 @@ function connectCdp(wsUrl) {
     check(await evalJs(`document.querySelectorAll('#scr-made .md-ok .fx-spark').length`) === 8, 'arriving at Made it is a moment');
     await evalJs(`document.querySelector('#mdAgain [data-v="soon"]').click()`);
     await evalJs(`document.getElementById('mdTweaks').value = 'more lemon'`);
+    // How it turned out: a photo, held on this screen until Done.
+    check(await visible('#mdAddPhoto') && /add a photo/i.test(await evalJs(`document.getElementById('mdAddPhoto').innerText`)), 'Made it offers a photo of it');
+    await choose(`document.getElementById('mdAddPhoto').click()`, [await jpegFile(2400, 1800, 120)]);
+    await sleep(600);
+    check(await evalJs(`document.querySelectorAll('#mdPhotos .pthumb img').length`) === 1 && photoFiles().length === 0,
+      'the photo you chose is shown, and nothing is sent until Done');
     check(await evalJs(`(() => { document.getElementById('mdDone').click();
       const b = document.getElementById('mdDone'); return b.classList.contains('saved') && /Saved/.test(b.innerText); })()`),
       'Done answers where you tapped it');
@@ -1625,6 +1650,16 @@ function connectCdp(wsUrl) {
     const made = await evalJs(`fetch('/api/space/sp1/items').then(r => r.json()).then(b => b.items.find(i => i.title === 'Tuesday chicken'))`);
     check(made.done && made.cooked.length === 1 && made.cooked[0].again === 'soon' && made.cooked[0].tweaks === 'more lemon',
       `made it is recorded and ticks it off: ${JSON.stringify(made.cooked)}`);
+    check(made.photos.length === 1 && made.photos[0].mine && made.photos[0].canRemove && /^[a-f0-9]{32}\.jpg$/.test(made.photos[0].name),
+      `and its photo went with it: ${JSON.stringify(made.photos)}`);
+    const madeShot = photoFiles();
+    check(madeShot.length === 1 && fs.statSync(path.join(dir, 'photos', madeShot[0])).size < 400000,
+      `shrunk on the way, into its own folder: ${JSON.stringify(madeShot)}`);
+    // The shelf now leads to the book, wearing that photo.
+    const bookRow = await evalJs(`(() => { const r = document.querySelector('#itemList [data-book]'); if (!r) return null;
+      const i = r.querySelector('.kb-shots img'); return { text: r.innerText.replace(/\s+/g, ' ').trim(), shot: !!i && i.getAttribute('src') }; })()`);
+    check(bookRow && /Recipe book/.test(bookRow.text) && /1 photo/.test(bookRow.text) && bookRow.shot === `/api/item/${made.id}/photo/${made.photos[0].name}`,
+      `the shelf has a recipe book row with what is in it: ${JSON.stringify(bookRow)}`);
     check(await visible('#scr-space'), 'and you are back in the list');
 
     // The kitchen, from its tile: the pantry by aisle, a state that cycles.
@@ -2197,6 +2232,100 @@ function connectCdp(wsUrl) {
     await evalJs(`document.getElementById('tabSug').click()`);
     await sleep(600);
     check(await visible('#kindNav') && !(await evalJs(`!!document.querySelector('.sg')`)), 'and the button puts the list back');
+
+    {
+    // ── a photo of it ───────────────────────────────────────────────────
+    // Ticking something off offers a photo; the Done row wears it; it opens
+    // large; whoever added it can take it down. And the recipe book is the
+    // Done side of Recipes, each one under its own photo.
+    const boats = (await asApi(A, 'POST', '/api/space/sp1/item', { title: 'Paddle boats' })).item;
+    await S('Page.navigate', { url: `${BASE}/?list=sp1` });
+    await sleep(2200);
+    await evalJs(`document.querySelector('#kindNav [data-kind="activity"]').click()`);
+    await sleep(500);
+    check(!(await visible('#photoOffer')), 'nothing offers a photo of a thing not done');
+    await evalJs(`document.querySelector('#itemList .it[data-it="${boats.id}"] [data-tick]').click()`);
+    await sleep(1500);
+    const offer1 = await evalJs(`(() => { const e = document.getElementById('photoOffer'); const r = e.getBoundingClientRect();
+      const c = document.querySelector('.composer, #composer, #newItem'); const cr = c ? c.getBoundingClientRect() : null;
+      return { shown: !e.hidden && r.height > 0, text: e.innerText.trim(), tall: Math.round(r.height), inside: r.left >= 8 && r.right <= innerWidth - 8,
+        clear: !cr || r.bottom <= cr.top }; })()`);
+    check(offer1.shown && /add a photo/i.test(offer1.text) && offer1.tall >= 44 && offer1.inside && offer1.clear,
+      `ticking it off offers a photo of it, big enough to tap and clear of the box below: ${JSON.stringify(offer1)}`);
+    const shotsBefore = photoFiles().length;
+    await choose(`document.getElementById('photoOffer').click()`, [await jpegFile(1500, 2400, 200), await jpegFile(3000, 2000, 20)]);
+    await sleep(3000);
+    check(!(await visible('#photoOffer')), 'and the offer goes once it is taken');
+    check(/2 photos added/.test(await evalJs(`document.getElementById('toast').innerText`)), 'saying how many landed');
+    const boatsNow = (await asApi(A, 'GET', '/api/space/sp1/items')).items.find(i => i.id === boats.id);
+    check(boatsNow.done && boatsNow.photos.length === 2 && boatsNow.photos.every(p => p.mine && p.canRemove) && photoFiles().length === shotsBefore + 2,
+      `both are on it: ${JSON.stringify(boatsNow.photos)}`);
+    // Done together: the row's tile is the photo, the same square the emoji was.
+    await evalJs(`document.getElementById('tabDone').click()`);
+    await sleep(900);
+    const tile = await evalJs(`(() => { const t = document.querySelector('#itemList .it[data-it="${boats.id}"] .etile.photo'); if (!t) return null;
+      const r = t.getBoundingClientRect(), i = t.querySelector('img'), ir = i.getBoundingClientRect();
+      return { w: Math.round(r.width), h: Math.round(r.height), iw: Math.round(ir.width), ih: Math.round(ir.height), loaded: i.complete && i.naturalWidth > 0,
+        src: i.getAttribute('src'), label: t.getAttribute('aria-label') }; })()`);
+    const newest = boatsNow.photos[boatsNow.photos.length - 1];
+    check(tile && tile.w === 44 && tile.h === 44 && tile.iw === 44 && tile.ih === 44 && tile.loaded && tile.label === 'Its 2 photos'
+      && tile.src === `/api/item/${boats.id}/photo/${newest.name}`,
+      `a done row wears its newest photo, in a square tile: ${JSON.stringify(tile)}`);
+    await evalJs(`document.querySelector('#itemList .it[data-it="${boats.id}"] .etile.photo').click()`);
+    await sleep(700);
+    const pv = () => evalJs(`(() => { const i = document.getElementById('pvImg'); return { open: !document.getElementById('photoView').hidden,
+      count: document.getElementById('pvCount').innerText.trim(), cap: document.getElementById('pvCap').innerText.replace(/\\s+/g, ' ').trim(),
+      loaded: i.complete && i.naturalWidth > 0, wide: i.naturalWidth, bin: !document.getElementById('pvDelete').hidden }; })()`);
+    const pv1 = await pv();
+    check(pv1.open && pv1.count === '1 of 2' && /Paddle boats/.test(pv1.cap) && /You/.test(pv1.cap) && pv1.loaded && pv1.wide === 1600 && pv1.bin,
+      `the tile opens the photo large, saying whose it is; 3000 wide went up as 1600: ${JSON.stringify(pv1)}`);
+    await evalJs(`document.getElementById('pvNext').click()`);
+    await sleep(500);
+    check((await pv()).count === '2 of 2', 'and on to the next');
+    // Yours to take down. The app asks first.
+    await evalJs(`(() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; document.getElementById('pvDelete').click(); })()`);
+    await sleep(1200);
+    const pv2 = await pv();
+    check(pv2.open && pv2.count === '' && /take this photo down/i.test(await evalJs(`window.__asked.join('|')`)), `it asks, then shows the one that is left: ${JSON.stringify(pv2)}`);
+    check((await asApi(A, 'GET', '/api/space/sp1/items')).items.find(i => i.id === boats.id).photos.length === 1 && photoFiles().length === shotsBefore + 1,
+      'and the photo and its file are gone');
+    await evalJs(`document.getElementById('pvClose').click()`);
+    await sleep(300);
+    check(!(await visible('#photoView')), 'the photo closes');
+    // Its sheet has the strip, with a way to add more.
+    await evalJs(`document.querySelector('#itemList .it[data-it="${boats.id}"] [data-open]').click()`);
+    await sleep(800);
+    check(await visible('#isPhotos') && await evalJs(`document.querySelectorAll('#isPhotos .pthumb').length`) === 1 && await visible('#isPhotos [data-photo-add]'),
+      'the sheet of a done thing shows its photos and offers another');
+    await evalJs(`document.getElementById('isCancel').click()`);
+    await sleep(500);
+    // Linnea sees it too, as Andrew's, and cannot take it down from the photo.
+    const hers = (await asApi(L, 'GET', '/api/space/sp1/items')).items.find(i => i.id === boats.id).photos[0];
+    check(hers && !hers.mine && hers.byName === 'Andrew', `the other one in the list sees whose photo it is: ${JSON.stringify(hers)}`);
+    // The recipe book: Recipes, on its Done side.
+    await evalJs(`document.getElementById('tabDone').click()`);
+    await sleep(500);
+    await evalJs(`document.querySelector('#kindNav [data-kind="recipe"]').click()`);
+    await sleep(700);
+    check(!(await evalJs(`!!document.querySelector('#itemList .book-hd')`)) && await visible('#itemList [data-book]'), 'the shelf of recipes to make has a row for the book');
+    await evalJs(`document.querySelector('#itemList [data-book]').click()`);
+    await sleep(800);
+    const book = await evalJs(`(() => ({ hd: (document.querySelector('#itemList .book-hd') || {}).innerText || '',
+      count: document.getElementById('spaceCount') ? document.getElementById('spaceCount').innerText : '',
+      cards: [...document.querySelectorAll('#itemList .rcard.book')].map(c => ({ t: c.innerText.replace(/\\s+/g, ' ').trim(),
+        own: !!c.querySelector('img') && /\\/api\\/item\\/[^/]+\\/photo\\//.test(c.querySelector('img').getAttribute('src') || '') })) }))()`);
+    const chick = book.cards.find(c => /Tuesday chicken/.test(c.t));
+    check(/Our recipe book/.test(book.hd) && chick && chick.own && /Made /.test(chick.t) && /make it again/i.test(chick.t),
+      `Done, on Recipes, is the recipe book: what was made, when, under its own photo — ${JSON.stringify(book)}`);
+    await evalJs(`[...document.querySelectorAll('#itemList .rcard.book')].find(c => /Tuesday chicken/.test(c.innerText)).querySelector('[data-open]').click()`);
+    await sleep(900);
+    check(await visible('#rpOwn') && await evalJs(`document.querySelectorAll('#rpBody .pstrip .pthumb').length`) === 1 && await visible('#rpBody [data-photo-add]'),
+      'and its page leads with the photo of how it turned out');
+    await S('Page.navigate', { url: `${BASE}/?list=sp1` });
+    await sleep(2200);
+    await asApi(A, 'DELETE', `/api/item/${boats.id}`);
+    check(photoFiles().length === shotsBefore, 'deleting a thing takes its photos with it');
+    }
 
     // The Claude row: the address to paste into Claude, and a code for a browser
     // that is not signed in here.

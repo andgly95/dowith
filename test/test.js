@@ -3304,6 +3304,85 @@ async function server() {
     assert.strictEqual((await api('POST', `/api/item/${pasta.id}/cooked`, {}, S)).status, 404);
   });
 
+  // A photo of the thing, once it is done (lib/photos.js). The body is the
+  // image itself; the picture is served through the item, so it is seen by
+  // exactly the people who can see the item.
+  const sendPhoto = (id, buf, as = A) => fetch(`${BASE}/api/item/${id}/photo`, {
+    method: 'POST', headers: { 'content-type': 'image/jpeg', ...(as ? { cookie: cookieFor(as) } : {}) }, body: buf,
+  }).then(async r => ({ status: r.status, body: await r.json().catch(() => null) }));
+  const getPhoto = (id, name, as = A) => fetch(`${BASE}/api/item/${id}/photo/${name}`, { headers: as ? { cookie: cookieFor(as) } : {} });
+  const photoFile = (name) => path.join(dir, 'photos', name);
+
+  await t('a photo of it: only once done, by anyone who can see it, and served through the item', async () => {
+    const skate = (await api('POST', '/api/space/sp1/item', { title: 'Go ice skating' }, A)).body.item;
+    assert.deepStrictEqual(skate.photos, [], 'no photos is an empty list, never undefined');
+    assert.strictEqual((await sendPhoto(skate.id, JPEG, null)).status, 401);
+    assert.strictEqual((await sendPhoto(skate.id, JPEG, L)).status, 409, 'a photo is the record: it waits until the thing is done');
+    await api('POST', `/api/item/${skate.id}/done`, {}, A);
+    assert.strictEqual((await sendPhoto(skate.id, Buffer.from('<html>not a photo, whatever it says it is</html>'), L)).status, 400, 'sniffed from the bytes');
+    assert.strictEqual((await sendPhoto(skate.id, JPEG, S)).status, 404, 'not somebody who cannot see it');
+    const up = await sendPhoto(skate.id, JPEG, L);
+    assert.strictEqual(up.status, 200, JSON.stringify(up.body));
+    const ph = up.body.item.photos[0];
+    assert.ok(/^[a-f0-9]{32}\.jpg$/.test(ph.name), `a random name, not the content's hash: ${ph.name}`);
+    assert.deepStrictEqual([ph.by, ph.byName, ph.mine, ph.canRemove], [L, 'Linnea', true, true]);
+    assert.ok(fs.existsSync(photoFile(ph.name)), 'kept in data/photos');
+
+    // The picture: whoever can see the item, and nobody else by any address.
+    const im = await getPhoto(skate.id, ph.name, A);
+    assert.strictEqual(im.status, 200);
+    assert.ok(Buffer.from(await im.arrayBuffer()).equals(JPEG), 'the bytes that were sent');
+    assert.ok(/private/.test(im.headers.get('cache-control')) && /immutable/.test(im.headers.get('cache-control')), 'never in a shared cache');
+    assert.strictEqual((await getPhoto(skate.id, ph.name, null)).status, 401);
+    assert.strictEqual((await getPhoto(skate.id, ph.name, S)).status, 404, 'Sam cannot see the item, so cannot see its photo');
+    assert.strictEqual((await api('GET', `/api/img/${ph.name}`, null, A)).status, 404, 'and the recipe-photo route cannot reach it');
+    assert.strictEqual((await getPhoto(pasta.id, ph.name, A)).status, 404, "another item's address is not a way to it");
+    assert.strictEqual((await getPhoto(skate.id, '..%2Fstore.json', A)).status, 404);
+
+    // His view of her photo: her name on it, his to take down because the item is his.
+    const his = (await api('GET', '/api/space/sp1/items', null, A)).body.items.find(i => i.id === skate.id).photos[0];
+    assert.deepStrictEqual([his.byName, his.mine, his.canRemove], ['Linnea', false, true]);
+
+    // A PATCH can neither set nor lose it, and un-ticking keeps it.
+    const patched = await api('PATCH', `/api/item/${skate.id}`, { title: 'Go ice skating', notes: 'cold', photos: [] }, A);
+    assert.strictEqual(patched.body.item.photos.length, 1, 'a PATCH cannot lose it');
+    const made = await api('POST', '/api/space/sp1/item', { title: 'Sneaky', photos: [{ name: ph.name, by: L, at: 1 }] }, A);
+    assert.deepStrictEqual(made.body.item.photos, [], 'nor can creating set one');
+    const undone = await api('POST', `/api/item/${skate.id}/done`, { done: false }, A);
+    assert.strictEqual(undone.body.item.photos.length, 1, 'not done after all keeps the picture');
+    await api('POST', `/api/item/${skate.id}/done`, {}, A);
+
+    // Taking one down: whoever added it, or whoever may edit the item.
+    const mine = (await sendPhoto(skate.id, JPEG, A)).body.item.photos[1];
+    assert.notStrictEqual(mine.name, ph.name, 'the same picture twice is two files');
+    assert.strictEqual((await api('DELETE', `/api/item/${skate.id}/photo/${mine.name}`, null, L)).status, 403, 'his photo on his item is not hers to take down');
+    assert.strictEqual((await api('DELETE', `/api/item/${skate.id}/photo/${mine.name}`, null, S)).status, 404);
+    const gone = await api('DELETE', `/api/item/${skate.id}/photo/${ph.name}`, null, L);
+    assert.deepStrictEqual(gone.body.item.photos.map(x => x.name), [mine.name], 'her own she can');
+    assert.ok(!fs.existsSync(photoFile(ph.name)), 'and the file goes with it');
+    assert.strictEqual((await getPhoto(skate.id, ph.name, A)).status, 404);
+
+    // A private thing's photo is as private as the thing.
+    const secret = (await api('POST', '/api/space/sp1/item', { title: 'Mine alone', visibility: 'private' }, A)).body.item;
+    await api('POST', `/api/item/${secret.id}/done`, {}, A);
+    const sp = (await sendPhoto(secret.id, JPEG, A)).body.item.photos[0];
+    assert.strictEqual((await getPhoto(secret.id, sp.name, L)).status, 404, 'not even the person the list is with');
+    assert.strictEqual((await sendPhoto(secret.id, JPEG, L)).status, 404);
+    assert.strictEqual((await api('DELETE', `/api/item/${secret.id}/photo/${sp.name}`, null, L)).status, 404);
+
+    // Twelve, and then it says it is full.
+    for (let i = 1; i < 12; i++) assert.strictEqual((await sendPhoto(skate.id, JPEG, A)).status, 200);
+    const over = await sendPhoto(skate.id, JPEG, A);
+    assert.deepStrictEqual([over.status, over.body.error], [409, 'full']);
+    // Deleting the item takes its photos with it.
+    const names = (await api('GET', '/api/space/sp1/items', null, A)).body.items.find(i => i.id === skate.id).photos.map(x => x.name);
+    assert.strictEqual(names.length, 12);
+    await api('DELETE', `/api/item/${skate.id}`, null, A);
+    assert.ok(names.every(n => !fs.existsSync(photoFile(n))), 'no files left behind');
+    await api('DELETE', `/api/item/${secret.id}`, null, A);
+    await api('DELETE', `/api/item/${made.body.item.id}`, null, A);
+  });
+
   await t('timers: the server keeps the clock, six at once, and only yours to stop', async () => {
     assert.strictEqual((await api('POST', `/api/item/${pasta.id}/timer`, { secs: 3 }, A)).status, 400);
     const r = await api('POST', `/api/item/${pasta.id}/timer`, { secs: 60, label: 'Boil', step: 0 }, A);
@@ -4767,6 +4846,71 @@ async function placeSuggestions() {
   });
 }
 
+/* ── photos ──────────────────────────────────────────────────────────────── */
+
+async function photoRules() {
+  console.log('\nphotos');
+  const PH = require('../lib/photos');
+  const name = (c) => `${c.repeat(32)}.jpg`;
+
+  await t('added oldest first, twelve at most, and taken down by name', () => {
+    const it = { id: 'i', authorId: 'andrew' };
+    assert.strictEqual(ITEMS.addPhoto(it, 'nope.jpg', 'andrew'), null, 'only a name the store made');
+    assert.strictEqual(ITEMS.addPhoto(it, '../../store.json', 'andrew'), null);
+    assert.strictEqual(it.photos, undefined, 'a refused one changes nothing');
+    const a = ITEMS.addPhoto(it, name('a'), 'linnea', 5);
+    assert.deepStrictEqual(a, { name: name('a'), by: 'linnea', at: 5 });
+    ITEMS.addPhoto(it, name('b'), 'andrew', 6);
+    assert.deepStrictEqual(it.photos.map(p => p.name), [name('a'), name('b')]);
+    assert.strictEqual(ITEMS.removePhoto(it, name('c')), null, 'not one of its photos');
+    assert.strictEqual(ITEMS.removePhoto(it, name('a')).by, 'linnea');
+    ITEMS.removePhoto(it, name('b'));
+    assert.strictEqual(it.photos, undefined, 'none left is one state');
+    for (let i = 0; i < PH.MAX_PER_ITEM; i++) assert.ok(ITEMS.addPhoto(it, name(i.toString(16)), 'andrew'));
+    assert.strictEqual(ITEMS.addPhoto(it, name('f'), 'andrew'), null, 'and then it is full');
+    assert.strictEqual(PH.full(it), true);
+  });
+
+  await t('whose it is to take down: whoever added it, or whoever may edit the item', () => {
+    const p = { name: name('a'), by: 'linnea', at: 1 };
+    assert.strictEqual(PH.canRemove(p, 'linnea'), true);
+    assert.strictEqual(PH.canRemove(p, 'andrew'), false);
+    assert.strictEqual(PH.canRemove(p, 'andrew', { canEdit: true }), true, 'the author of the item, or an admin');
+    assert.strictEqual(PH.canRemove(p, 'andrew', { canEdit: 'yes' }), false, 'only a real true');
+    assert.strictEqual(PH.canRemove(null, 'linnea', { canEdit: true }), false);
+    assert.strictEqual(PH.canRemove(p, null), false);
+  });
+
+  await t('a hand-edited store cannot name a file outside the photos', () => {
+    const it = { photos: [{ name: '../store.json', by: 'x', at: 1 }, null, { name: name('a'), by: 'x', at: 2 }] };
+    assert.deepStrictEqual(PH.of(it).map(p => p.name), [name('a')]);
+    assert.strictEqual(PH.pathOf('../store.json'), null);
+    assert.deepStrictEqual([...PH.referenced([it, {}, null])], [name('a')]);
+  });
+
+  await t('kept sniffed and under a random name; the sweep takes only what nothing points at', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-photos-'));
+    const was = process.env.DATA_FILE;
+    process.env.DATA_FILE = path.join(dir, 'store.json');
+    try {
+      const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 3)]);
+      assert.strictEqual(PH.save(Buffer.from('GIF89a, or anything else')), null);
+      assert.strictEqual(PH.save(Buffer.alloc(PH.MAX_BYTES + 1, 0xff)), null, 'too big');
+      const a = PH.save(jpeg), b = PH.save(jpeg);
+      assert.ok(PH.valid(a) && PH.valid(b) && a !== b, 'the same bytes twice are two files');
+      assert.strictEqual(PH.sweep(new Set([a])), 0, 'nothing younger than a day goes');
+      assert.strictEqual(PH.sweep(new Set([a]), { now: Date.now() + 2 * 86400e3 }), 1);
+      assert.ok(fs.existsSync(PH.pathOf(a)) && !fs.existsSync(PH.pathOf(b)), 'the one an item points at stays');
+      PH.remove(a);
+      assert.ok(!fs.existsSync(PH.pathOf(a)));
+      PH.remove(a);   // twice is fine
+    } finally {
+      if (was === undefined) delete process.env.DATA_FILE; else process.env.DATA_FILE = was;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 /* ── run ─────────────────────────────────────────────────────────────────── */
 
 (async () => {
@@ -4783,6 +4927,7 @@ async function placeSuggestions() {
   await geocoding();
   await placeSuggestions();
   await recipes();
+  await photoRules();
   await episodeRules();
   await weatherRules();
   await suggestRules();

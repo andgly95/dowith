@@ -164,9 +164,12 @@
         <p class="md-when" id="mdWhen"></p>
         <div class="box md-card"><b>Would you make it again?</b><div class="chips" id="mdAgain"></div></div>
         <div class="box md-card" id="mdOutBox"><b>Ran out of anything?</b><small>Tap it and it goes on the list to buy.</small><div class="chips" id="mdOut"></div></div>
+        <!-- A picture of what you made: chosen here, sent once Done has ticked it
+             off (a photo is the record, so the server takes it only then). -->
+        <div class="box md-card" id="mdPhotoBox"><b>How did it turn out?</b><small>A photo goes in your recipe book.</small><div class="pstrip" id="mdPhotos"></div></div>
         <label class="fld"><span>Tweaks for next time</span><textarea id="mdTweaks" rows="3" maxlength="500" placeholder="More garlic? Less cream?"></textarea></label>
         <button type="button" class="primary big" id="mdDone">Done</button>
-        <p class="rd-note">It moves to Done together, with your notes.</p>
+        <p class="rd-note">It goes in your recipe book, with your notes.</p>
       </div>
     </div>
   </section>
@@ -210,6 +213,9 @@
       <button type="button" class="x" id="isCancel" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
     </div>
     <small class="is-meta" id="isMeta"></small>
+    <!-- Photos of it, once it is done (photos.js). First, because by then the
+         picture is the thing; anyone who can see it can add one. -->
+    <div class="fld" id="isPhotosFld" hidden><span>Photos</span><div id="isPhotos"></div></div>
     <label class="fld"><span>What</span><input id="isName" type="text" maxlength="200"></label>
     <!-- Where the free-text tag field used to be, doing the job it was being
          used for. The tags in the live list were literally "Films", "Shows" and
@@ -298,6 +304,7 @@
       </div>
     </div>
 
+    <div class="fld" id="plPhotosFld" hidden><span>Photos</span><div id="plPhotos"></div></div>
     <div class="fld" id="plIdeaFld" hidden><span>Whose idea</span><div class="segs" id="plIdea"></div></div>
     <label class="fld" id="plWhyFld"><span id="plWhyLabel">Why go <em>optional</em></span>
       <textarea id="plWhy" rows="3" maxlength="2000"></textarea></label>
@@ -493,6 +500,22 @@
     <div class="box rows" id="clConns" hidden></div>
   </div>
 </div>
+
+<!-- photos of things you did (photos.js): the one picker, the viewer, and the
+     offer that follows a tick -->
+<input type="file" id="photoPick" accept="image/*" multiple hidden>
+<div id="photoView" class="pview" hidden role="dialog" aria-label="Photo">
+  <button type="button" class="x pv-x" id="pvClose" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+  <div class="pv-stage"><img id="pvImg" alt=""></div>
+  <button type="button" class="pv-nav prev" id="pvPrev" aria-label="Newer photo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button type="button" class="pv-nav next" id="pvNext" aria-label="Older photo"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+  <div class="pv-foot">
+    <p id="pvCap"></p>
+    <span id="pvCount"></span>
+    <button type="button" class="pv-del" id="pvDelete" aria-label="Take this photo down"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 7h15M9.5 7V4.8h5V7M6.6 7l.9 12.2h9L17.4 7M10.2 10.6v5.4M13.8 10.6v5.4"/></svg></button>
+  </div>
+</div>
+<button type="button" id="photoOffer" class="offer" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.4 8.4h3l1.4-2.2h6.4l1.4 2.2h3a1.6 1.6 0 0 1 1.6 1.6v7.8a1.6 1.6 0 0 1-1.6 1.6H4.4a1.6 1.6 0 0 1-1.6-1.6V10a1.6 1.6 0 0 1 1.6-1.6z"/><circle cx="12" cy="13.6" r="3.4"/></svg>Add a photo</button>
 
 <div id="toast" class="toast" hidden></div>
 
