@@ -154,9 +154,15 @@ function connectCdp(wsUrl) {
     }
     // Open-Meteo: a clear 20° afternoon, so the weather has something to show.
     if (req.url.startsWith('/v1/forecast')) {
-      const day = new Date().toISOString().slice(0, 10);
       // Three days of it, so a plan that carries on into tomorrow has weather there too.
-      const days = [0, 1, 2].map(n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10));
+      // LOCAL dates, as the real one's are (timezone=auto, the place's own clock):
+      // the server finds an hour by its local date string. Dated in UTC, from 7 PM
+      // Eastern the first day was already tomorrow, and tonight had no weather.
+      // Counted from noon, so a DST change cannot skip or repeat a day.
+      const noon = new Date(); noon.setHours(12, 0, 0, 0);
+      const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+      const days = [0, 1, 2].map(n => ymd(noon.getTime() + n * 864e5));
+      const day = days[0];
       const time = days.flatMap(d => Array.from({ length: 24 }, (_, h) => `${d}T${String(h).padStart(2, '0')}:00`));
       return res.end(JSON.stringify({ timezone: 'UTC',
         current: { time: `${day}T12:00`, temperature_2m: 20, apparent_temperature: 20, weather_code: 0, is_day: 1, wind_speed_10m: 5 },
@@ -2069,24 +2075,66 @@ function connectCdp(wsUrl) {
     await asApi(A, 'POST', '/api/space/sp1/item', { title: 'Walk the whole length of the canal towpath and stop for lunch somewhere along the way when it looks nice', kind: 'activity' });
     const flourRead = await asApi(A, 'POST', '/api/recipe/paste', { text: 'Ingredients\n2 cups flour\n2 tbsp soy sauce\n1 lb chicken\n\nMethod\nMix and bake for 20 minutes.' });
     const flourPie = (await asApi(A, 'POST', '/api/space/sp1/item', { title: 'Flour pie', kind: 'recipe', mod: { recipe: flourRead.recipe } })).item;
+    // "Now" is the phone's clock, and what a plan holds depends on the hour: after
+    // 8:30 PM it is one Evening slot, and a film that late is flagged, so the slot
+    // is rightly empty and nothing below has a piece to look at. So for this page
+    // the clock reads 5:30 PM today, still ticking: Dinner at 7, Evening at 9, the
+    // plan this was written against. Removed before the next navigate.
+    const { identifier: clockPin } = await S('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+      const Real = Date; const at = new Real(); at.setHours(17, 30, 0, 0); const skew = at.getTime() - Real.now();
+      class Pinned extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + skew); }
+        static now() { return Real.now() + skew; } }
+      globalThis.Date = Pinned; })()` });
     await S('Page.navigate', { url: `${BASE}/?list=sp1` });
     await sleep(2200);
+    check(await evalJs(`new Date().getHours()`) === 17, 'the page’s clock is pinned to the afternoon for the plan');
     await evalJs(`document.getElementById('tabSug').click()`);
     await sleep(1600);
-    check(await visible('.sg') && await visible('#sgEnergy'), 'Suggestions opens its own view, with an energy slider');
+    // What the plan is for is one row; the controls are a sheet behind it, so
+    // the plan is what the screen opens on.
+    check(await visible('.sg') && await visible('#sgSum') && !(await visible('#sgEnergy')), 'Suggestions opens its own view, with what it is planning for in one row');
     check(!(await visible('#kindNav')) && !(await visible('#newItem')), 'and the kind bar and the composer step aside');
+    await evalJs(`document.getElementById('sgSum').click()`);
+    await sleep(700);
+    check(await visible('#sgTuneSheet .modal-in') && await visible('#sgEnergy'), 'the row opens the controls, with an energy slider');
     await evalJs(`(() => { const r = document.getElementById('sgEnergy'); r.value = '1';
       r.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await sleep(1800);
     check(await evalJs(`document.getElementById('sgWord').innerText`) === 'Wiped out', 'the slider says what it means');
+    check(/^Wiped out · Now/.test(await evalJs(`document.querySelector('#sgSum b').innerText`)), 'and the row behind the sheet already says it');
+    if (process.env.SHOT_SUG) {
+      await evalJs(`document.getElementById('spaceScroll').scrollTop = 0`);
+      await sleep(300);
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_SUG.replace(/\.png$/, '-controls.png'), Buffer.from(data, 'base64'));
+    }
+    await evalJs(`document.getElementById('sgTuneClose').click()`);
+    await sleep(500);
+    check(!(await visible('#sgTuneSheet')) && await visible('#sgBody .sg-slot'), 'closing the controls leaves the plan');
     check(await evalJs(`document.querySelectorAll('#sgBody .sg-slot').length`) >= 1 && await evalJs(`document.querySelectorAll('#sgBody .sg-it[data-sit]').length`) >= 2,
       'and there is a plan, and the list in order');
     check(/Low effort|No going anywhere/.test(await evalJs(`document.getElementById('sgBody').innerText`)), 'each thing says why');
+    // A piece of the plan says its reasons one to a line, each with a mark, and
+    // every line is drawn (a rule that hid them would still leave the words in the DOM).
+    const lines = await evalJs(`[...document.querySelectorAll('#sgBody .sg-slot .sg-pc .sg-rs li')].map(li => {
+      const r = li.getBoundingClientRect(); return { h: Math.round(r.height), mark: !!li.querySelector('svg'), top: Math.round(r.top) }; })`);
+    check(lines.length >= 1 && lines.every(x => x.h >= 14 && x.mark), `a piece's reasons are lines of their own: ${JSON.stringify(lines.slice(0, 4))}`);
+    // Starting from the same place, the journey is said once; apart, each has a line.
+    const legs = await evalJs(`(async () => {
+      const base = document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, '');
+      const { transitHtml } = await import(base + 'suggest.js');
+      const box = document.createElement('div');
+      const leg = (mine, minutes) => ({ mine, name: 'Linnea', minutes, lines: [{ line: 'OR', color: 'ED8B00' }] });
+      box.innerHTML = transitHtml([leg(true, 25), leg(false, 25)]);
+      const same = box.innerText;
+      box.innerHTML = transitHtml([leg(true, 25), leg(false, 40)]);
+      return same + '|' + box.innerText; })()`);
+    check(/^25 min each\s*OR\|/.test(legs) && /You 25 min/.test(legs) && /Linnea 40 min/.test(legs), `one journey for both when it is the same, one each when not: ${legs}`);
     // On a phone, by LAYOUT. On iOS Safari the first cut came out wider
     // than the screen, centred, with every card's edges off it. Chrome never
     // reproduced that (checked: this passes on the old rule too), so this
     // asserts the result and is not proof against that bug.
-    const sgEdges = await evalJs(`(() => { const out = [...document.querySelectorAll('.sg, .sg-ctl, .sg-slot, #sgPlanIt, .sg-list, .sg-day')]
+    const sgEdges = await evalJs(`(() => { const out = [...document.querySelectorAll('.sg, .sg-sum, .sg-slot, #sgPlanIt, .sg-list, .sg-day, .sg-days, .sg-rs')]
       .map(e => e.getBoundingClientRect()).filter(r => r.width);
       const sc = document.getElementById('spaceScroll');
       const sg = document.querySelector('.sg').getBoundingClientRect();
@@ -2109,10 +2157,13 @@ function connectCdp(wsUrl) {
       && await evalJs(`document.querySelectorAll('#sgSwapBody [data-useidea]').length`) === 1, 'and something new of the same sort, when asked');
     await evalJs(`document.getElementById('sgSwapClose').click()`);
     await sleep(400);
-    // Where you start from: a station you choose.
+    // Where you start from: a station you choose. It is a row in the controls,
+    // and it opens a sheet of its own in their place.
+    await evalJs(`document.getElementById('sgSum').click()`);
+    await sleep(600);
     await evalJs(`document.getElementById('sgFrom').click()`);
     await sleep(700);
-    check(await visible('#sgStationSheet .modal-in'), 'Starting from opens the stations');
+    check(await visible('#sgStationSheet .modal-in') && !(await visible('#sgTuneSheet')), 'Starting from opens the stations, one sheet at a time');
     await evalJs(`(() => { const i = document.querySelector('#sgStationBody [data-q]'); i.value = 'union';
       i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await sleep(1300);
@@ -2121,23 +2172,59 @@ function connectCdp(wsUrl) {
     check(/Union Station/.test(await evalJs(`document.querySelector('#sgStationBody .crow').innerText`)), 'search, tap, and it is yours');
     await evalJs(`document.getElementById('sgStationClose').click()`);
     await sleep(2600);
-    check(/Union Station/.test(await evalJs(`document.getElementById('sgFrom').innerText`)), 'and the screen says where you start from');
+    check(/Union Station/.test(await evalJs(`document.getElementById('sgSum').innerText`)) && await visible('#sgSum small'), 'and the screen says where you start from');
+    await evalJs(`document.getElementById('sgSum').click()`);
+    await sleep(600);
+    check(/Union Station/.test(await evalJs(`document.getElementById('sgFrom').innerText`)) && await visible('#sgFrom'), 'as do the controls');
     await evalJs(`document.getElementById('sgThrough').click()`);
     await sleep(2000);
-    check(/Tomorrow/.test(await evalJs(`[...document.querySelectorAll('#sgBody .sg-day')].map(x => x.innerText).join('|')`)), 'a plan can carry on into tomorrow');
+    await evalJs(`document.getElementById('sgTuneClose').click()`);
+    await sleep(500);
+    check(/Into the next day/.test(await evalJs(`document.querySelector('#sgSum small').innerText`)), 'carrying on is said in the row');
+    // Two days are a tab each: both are drawn, and a tap shows the other.
+    const dayTabs = await evalJs(`[...document.querySelectorAll('#sgBody .sg-days [data-day]')].map(x => x.innerText.replace(/\\s+/g, ' ').trim())`);
+    check(dayTabs.length === 2 && /Tomorrow/.test(dayTabs[1]) && /°/.test(dayTabs.join('|')), `a plan can carry on into tomorrow, a tab a day with its weather: ${JSON.stringify(dayTabs)}`);
+    const shown = () => evalJs(`[...document.querySelectorAll('#sgBody .sg-dayp')].map(p => p.getClientRects().length ? p.querySelectorAll('.sg-slot').length : 0)`);
+    const day1 = await shown();
+    if (process.env.SHOT_SUG) {
+      await evalJs(`document.getElementById('spaceScroll').scrollTop = 0`);
+      await sleep(300);
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_SUG.replace(/\.png$/, '-today.png'), Buffer.from(data, 'base64'));
+    }
+    await evalJs(`document.querySelectorAll('#sgBody .sg-days [data-day]')[1].click()`);
+    await sleep(200);
+    const day2 = await shown();
+    check(day1[0] >= 1 && day1[1] === 0 && day2[0] === 0 && day2[1] >= 1, `one day on screen at a time: ${JSON.stringify([day1, day2])}`);
+    if (process.env.SHOT_SUG) {
+      await evalJs(`document.getElementById('spaceScroll').scrollTop = 0`);
+      await sleep(300);
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_SUG.replace(/\.png$/, '-tomorrow.png'), Buffer.from(data, 'base64'));
+    }
+    // The rail's dot sits beside the card, inside the screen, never under it.
+    const rail = await evalJs(`(() => { const sl = [...document.querySelectorAll('#sgBody .sg-dayp .sg-slot')].find(e => e.getClientRects().length);
+      const c = sl.getBoundingClientRect(); const dot = getComputedStyle(sl, '::before');
+      return { card: Math.round(c.left), dot: Math.round(c.left + parseFloat(dot.left)), w: parseFloat(dot.width) }; })()`);
+    check(rail.dot >= 8 && rail.dot + rail.w <= rail.card, `each piece has its dot on the rail: ${JSON.stringify(rail)}`);
+    await evalJs(`document.querySelectorAll('#sgBody .sg-days [data-day]')[0].click()`);
+    await sleep(200);
     check(await evalJs(`[...document.querySelectorAll('#sgBody .sg-slot .sg-sh small')].some(x => /°/.test(x.innerText))`),
       'and each piece says the weather for its own hour');
     // What the list eats: a rule of the list, chosen from the server's table.
     check(/Anything/.test(await evalJs(`document.getElementById('sgEat').innerText`)), 'a list with no rule says it eats anything');
+    await evalJs(`document.getElementById('sgSum').click()`);
+    await sleep(600);
     await evalJs(`document.getElementById('sgEat').click()`);
     await sleep(700);
-    check(await visible('#sgDietSheet .modal-in') && await evalJs(`document.querySelectorAll('#sgDietBody [data-diet]').length`) >= 8
+    check(await visible('#sgDietSheet .modal-in') && !(await visible('#sgTuneSheet')) && await evalJs(`document.querySelectorAll('#sgDietBody [data-diet]').length`) >= 8
       && await evalJs(`document.getElementById('sgStrict').disabled`) === true, 'What you eat opens the rules a list can keep, and "medical" waits for one');
     await evalJs(`document.querySelector('#sgDietBody [data-diet="gluten-free"]').click()`);
     await sleep(900);
     await evalJs(`document.getElementById('sgStrict').click()`);
     await sleep(900);
-    check(/Gluten-free · strictly/.test(await evalJs(`document.getElementById('sgEat').innerText`)), 'and the screen says what the list keeps to');
+    check(/Gluten-free · strictly/.test(await evalJs(`document.getElementById('sgEat').innerText`))
+      && /Gluten-free/.test(await evalJs(`document.getElementById('sgSum').innerText`)), 'and the screen says what the list keeps to');
     if (process.env.SHOT_DIET) {
       const { data } = await S('Page.captureScreenshot', { format: 'png' });
       require('fs').writeFileSync(process.env.SHOT_DIET, Buffer.from(data, 'base64'));
@@ -2185,6 +2272,7 @@ function connectCdp(wsUrl) {
       mod: { place: { name: 'Print gallery', what: 'gallery', lat: 38.9, lon: -77.03, osm: 'N4242' } } })).item;
     await asApi(A, 'POST', `/api/item/${lateShow.id}/when`, { date: planDay, time: '20:45' });
     await asApi(A, 'POST', `/api/item/${supper.id}/when`, { date: planDay, time: '17:30' });
+    await S('Page.removeScriptToEvaluateOnNewDocument', { identifier: clockPin });
     await S('Page.navigate', { url: `${BASE}/?list=sp1` });
     await sleep(2200);
     await evalJs(`document.getElementById('tabSug').click()`);
@@ -2325,6 +2413,53 @@ function connectCdp(wsUrl) {
     await sleep(2200);
     await asApi(A, 'DELETE', `/api/item/${boats.id}`);
     check(photoFiles().length === shotsBefore, 'deleting a thing takes its photos with it');
+    }
+
+    {
+    // Suggest nearby, on a place's page: what else on the list is a walk from
+    // here, and something new for around it. Two places 330 m apart, well away
+    // from every other pin in this list.
+    const mkPlace = async (title, name, lat) => (await asApi(A, 'POST', '/api/space/sp1/item', { title, kind: 'place',
+      mod: { place: { name, what: 'park', area: 'Navy Yard', lat, lon: -76.9 } } })).item;
+    const quay = await mkPlace('⛵ Quay walk', 'Quay walk', 38.8);
+    const kiosk = await mkPlace('☕ Kiosk coffee', 'Kiosk coffee', 38.803);
+    await S('Page.navigate', { url: `${BASE}/?list=sp1` });
+    await sleep(2200);
+    await evalJs(`(async () => {
+      const base = document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, '');
+      const { openPlace } = await import(base + 'pl.js');
+      openPlace(${JSON.stringify(quay.id)}); })()`);
+    await sleep(900);
+    check(await visible('#placeSheet .modal-in') && await visible('#plNearBtn') && (await evalJs(`document.getElementById('plNearBody').innerText`)) === '',
+      'a pinned place offers Suggest nearby, and nothing until it is asked');
+    await evalJs(`document.getElementById('plNearBtn').click()`);
+    await sleep(1800);
+    const nearText = await evalJs(`document.getElementById('plNearBody').innerText`);
+    check(/On your list, close by/.test(nearText) && /Kiosk coffee/.test(nearText) && /about 4 min walk/.test(nearText) && !/Quay walk/.test(nearText),
+      `it says what else on the list is a walk from here, and how far: ${JSON.stringify(nearText.slice(0, 160))}`);
+    check(/jigsaw/.test(nearText) && !/The Apartment|pot of chili/.test(nearText) && await evalJs(`document.querySelectorAll('#plNearBody [data-nearadd]').length`) === 1,
+      'and something new for around it: somewhere to go or something to do, never a film or a recipe');
+    const nearBox = await evalJs(`(() => { const out = [...document.querySelectorAll('#plNearBtn, #plNearBody .sg-list, #plNearBody .sg-it')].map(e => e.getBoundingClientRect()).filter(r => r.width);
+      return { n: out.length, left: Math.min(...out.map(r => Math.round(r.left))), right: Math.max(...out.map(r => Math.round(r.right))), vw: innerWidth }; })()`);
+    check(nearBox.n >= 4 && nearBox.left >= 8 && nearBox.right <= nearBox.vw - 8, `drawn in the page, inside the screen: ${JSON.stringify(nearBox)}`);
+    if (process.env.SHOT_NEAR) {
+      await evalJs(`document.getElementById('plNearBtn').scrollIntoView({ block: 'start' })`);
+      await sleep(300);
+      const { data } = await S('Page.captureScreenshot', { format: 'png' });
+      require('fs').writeFileSync(process.env.SHOT_NEAR, Buffer.from(data, 'base64'));
+    }
+    await evalJs(`document.querySelector('#plNearBody [data-nearadd]').click()`);
+    await sleep(1600);
+    const added = (await asApi(A, 'GET', '/api/space/sp1/items')).items.find(x => /jigsaw/.test(x.title));
+    check(!!added && added.kind === 'activity' && /On your list/.test(await evalJs(`document.querySelector('#plNearBody [data-nearadd]').innerText`))
+      && await evalJs(`document.querySelector('#plNearBody [data-nearadd]').disabled`) === true, 'one tap adds it, and the row says so');
+    await evalJs(`document.querySelector('#plNearBody [data-near]').click()`);
+    await sleep(700);
+    check(/Kiosk coffee/.test(await evalJs(`document.getElementById('plTitle').innerText`)) && (await evalJs(`document.getElementById('plNearBody').innerText`)) === '',
+      'a place close by opens as its own page, with nothing asked yet');
+    await evalJs(`document.getElementById('plClose').click()`);
+    await sleep(400);
+    for (const x of [quay, kiosk, added].filter(Boolean)) await asApi(A, 'DELETE', `/api/item/${x.id}`);
     }
 
     // The Claude row: the address to paste into Claude, and a code for a browser

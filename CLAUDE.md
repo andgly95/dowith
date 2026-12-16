@@ -296,6 +296,39 @@ Tomorrow, or a day and time). It answers with:
 Every row has a thumb up and a thumb down. **Put it on the calendar** gives each piece
 of the plan its day and hour (`/when`).
 
+### The screen: the plan first (Nov 27, `public/js/suggest.js`)
+
+Redrawn at Andrew's ask, from six screenshots: the controls filled the first screen and
+the plan started below the fold. **Client only.** The wire, the scorer and every route
+are as they were.
+
+- **What the plan is for is one row** (`#sgSum`): *Low energy · Now*, and under it
+  *Into the next day · From Ballston-MU · Gluten-free*. It opens **Tune the plan**
+  (`#sgTuneSheet`), which holds the slider, For when, Carry on, Starting from and What
+  you eat. The sheet is **built once, when the app starts** (`buildTune`), for the old
+  reason: a slider must not be redrawn under a thumb. Every change lands at once and the
+  plan behind the sheet follows; there is nothing to save.
+- **One sheet at a time.** Starting from and What you eat close the controls and open
+  their own sheet, as the account sheet does for its Claude row.
+- **Two days are a tab each** (`.sg-days`), with that day's weather on the tab (the
+  range across its pieces). **Both days are drawn and a tap only shows the other**
+  (`hidden` on `.sg-dayp`), so nothing is asked again and the suite can still read
+  every slot. One day keeps its heading and the weather line above it.
+- **A piece of the plan is a card** (`pieceHtml`), on a rail with a dot a piece. Its
+  reasons are **one to a line, each with a mark** (tick, !, dot for good, bad, note).
+  The rows under *Also good then* keep their one dotted line (`rowHtml`): a list wants
+  the density, a plan of three wants to be read.
+- **A journey is said once when it is the same for everybody** (`transitHtml`):
+  *25 min each*, with the lines once. Different journeys are still one each.
+- **A holiday is said once over the day** (`.sg-hol`), not on every place. It is lifted
+  from the scorer's own note by its words (`MAY_DIFFER`), so if those words change the
+  note is simply on each piece again. *Also good then* and *Not then* still say it per
+  row. **No fixture covers this yet.**
+- **Not then says when a thing IS in the plan**: *In tomorrow's plan*. The garden rained
+  off today and planned for tomorrow morning read as a contradiction.
+- **Thumbs and Swap are where they were.** A mockup traded the thumb down for a "why
+  not" in Swap; a thumb down already means "not tonight" (it fades), so nothing changed.
+
 ### The scorer is pure, and every weight says why
 
 `suggest.score(item, ctx)` weighs one thing for one moment. The routes gather the facts
@@ -507,6 +540,33 @@ asker cannot see.
   the kind of place. A place idea is added as words, and gets a pin when a person picks
   it on the map.
 - Not labelled as AI: the section is *New ideas*.
+
+### Suggest nearby, on a place's page (Nov 27, `public/js/pl.js`)
+
+Andrew's ask: "a suggest nearby button on location detail page". A pinned place's page
+has **Suggest nearby** under its hours. It answers in the page, not in a sheet over a
+sheet, with the two halves Swap has:
+
+- **On your list, close by**: the other places still to go within 2 km of this pin,
+  closest first, at most five, each *0.2 mi · about 4 min walk* (as the crow flies, so
+  "about"). Arithmetic over pins the phone already has: no request, and it works with no
+  key. A tap opens that place's page.
+- **Something new**: asked of Opus 5.5 when the button is tapped, never before
+  (`ideas.suggest`, with `near`). Same route, same hourly limit, same gate, same *Add to
+  Places*. It is asked for **the day and hour the place is planned for** when that is
+  still to come, and otherwise for now on the phone's clock, with the energy the
+  Suggestions slider was last left at.
+  - **What goes to Anthropic on top of an ordinary ask: the place's name, what
+    OpenStreetMap calls it, and its area.** That is what its weather profile already
+    sends. **Never its pin.**
+  - **`near` is an item id, and the server looks it up among what the asker can see**
+    (`SP.visibleIn`). One they cannot see is a 404; one with no place is a 400. Both are
+    refused **before** one of the hour's asks is spent, and before Claude is called.
+  - **Only somewhere to go or something to do comes back** (`NEAR_KINDS`): the gate drops
+    films, shows, recipes and the place itself, whatever the model says.
+- **With no key and nothing close on the list, there is no button.** With no key and
+  something close, the button shows those and steps aside.
+- A place with no pin has nothing to be near: no button until it is on the map.
 
 ## The Claude connector (`lib/connector.js`, `lib/oauth.js`, `public/js/connect.js`)
 
@@ -1976,7 +2036,7 @@ hard. So lookups are serialised behind a single queue, the cache is checked agai
 | `POST /api/item/:id/visit` | `{book?, again?, memory?}` — anyone who can see it; `again`/`memory` only once done (409) |
 | `GET /api/item/:id/weather` · `GET /api/space/:id/weather` | the weather at a place (now, rain soon, its plan) with how it suits the place's profile; the middle of a list's pins for the Places tab — only what you can see |
 | `GET /api/space/:id/suggest?energy=&at=&tz=&through=&keep=` | what would be good for then: a plan of slots (pick and runners-up, `planned` when the calendar already has it, `bumped` when the calendar's own is ruled out), the list in order, what is ruled out, `pending` |
-| `POST /api/space/:id/suggest/vote {item\|idea, v, at}` · `POST /api/space/:id/suggest/ideas {energy, at, tz, role?}` | a thumb (yours alone on the wire); new ideas from Claude, gated, 12 an hour |
+| `POST /api/space/:id/suggest/vote {item\|idea, v, at}` · `POST /api/space/:id/suggest/ideas {energy, at, tz, role?, near?}` | a thumb (yours alone on the wire); new ideas from Claude, gated, 12 an hour; `near` is a place you can see (404 if not, 400 if it is not a place) and keeps the ideas to what is close to it |
 | `POST /api/space/:id/diet {must: [...], strict}` | what the list eats, set by anyone on it; `{must: []}` is anything; an unknown rule is a 400 |
 | `GET`·`POST /api/people/:uid/stations` · `GET /api/transit/stops?q=&space=` | where somebody starts from — yourself or a pair partner, else 404; the station search |
 | `GET /api/item/:id/show` · `GET /api/item/:id/show/season/:n` · `POST /api/item/:id/episodes {s, e?, seen}` | a show's seasons, episode names, and ticking one (or a whole season) — anyone who can see it; the last of an ended show ticks it off |
