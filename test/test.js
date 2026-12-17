@@ -4459,6 +4459,26 @@ async function recipes() {
     assert.deepStrictEqual(K.bought(buy, K.key('Gluten free puff pastry')), [], 'and the gluten-free one clears both');
   });
 
+  await t('oat milk is not milk: what a thing is made from decides, both ways round', () => {
+    const have = (...names) => Object.fromEntries(names.map(name => [K.key(name), { name, state: 'have' }]));
+    const had = (line, ...names) => K.match([{ name: line }], have(...names))[0];
+    for (const [own, line] of [['Milk', 'oat milk'], ['Milk', '1 can full-fat coconut milk'], ['Milk', 'unsweetened almond milk'],
+      ['Milk', 'non-dairy milk'], ['Butter', 'creamy peanut butter'], ['Butter', 'almond butter'], ['Cream', 'coconut cream'],
+      ['Yogurt', 'soy yogurt'], ['Flour', 'almond flour'], ['Flour', 'rice flour'], ['Oat milk', 'almond milk'], ['Oat milk', 'milk']]) {
+      assert.ok(!had(line, own), `${own} is not ${line}`);
+    }
+    for (const [own, line] of [['Milk', 'whole milk'], ['Butter', 'unsalted butter'], ['Flour', 'all-purpose flour'], ['Cream', 'heavy cream'],
+      ['Oat milk', 'unsweetened oat milk'], ['Peanut butter', 'creamy peanut butter'], ['Coconut milk', '1 can full-fat coconut milk']]) {
+      assert.ok(had(line, own), `${own} is still ${line}`);
+    }
+    assert.ok(K.match([{ name: 'oat milk' }], { milk: { name: 'Milk', state: 'out' }, ...have('Oat milk') })[0],
+      'out of milk says nothing about the oat milk');
+    const buy = [{ name: 'butter' }, { name: 'peanut butter' }, { name: 'milk' }, { name: 'oat milk' }];
+    const left = (name) => K.bought(buy, K.key(name)).map(b => b.name);
+    assert.deepStrictEqual(left('Peanut butter'), ['butter', 'milk', 'oat milk'], 'peanut butter bought leaves butter to buy');
+    assert.deepStrictEqual(left('Milk'), ['butter', 'peanut butter', 'oat milk'], 'and milk leaves oat milk');
+  });
+
   await t("today's question: theirs only once you have answered, for every combination", () => {
     const Qs = require('../lib/questions');
     const open1 = Qs.catalogue().find(q => q.type === 'open');

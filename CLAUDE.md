@@ -23,7 +23,7 @@ Same shape as `~/workout` and `~/trips`:
 - **Auth:** Google Sign-In and/or Cloudflare Access — **ported wholesale from
   `~/workout`** (`lib/auth.js`, `lib/cfaccess.js`, `lib/config.js`). It is tested
   there and this is not the place to have a second opinion about sessions.
-- **Tests:** `npm test` — 246 tests + a headless-chromium check
+- **Tests:** `npm test` — 247 tests + a headless-chromium check
 
 ## The model
 
@@ -1646,6 +1646,10 @@ guard, immutable. A daily sweep deletes what no item references and is a day old
   eat gluten, gluten-free puff pastry is not the puff pastry in the freezer. The other way
   round is fine: gluten-free flour is flour. Bought, the gluten-free one clears a "puff pastry"
   row; plain puff pastry never clears the gluten-free row.
+- **What it is made from counts** (`madeFrom`): oat milk is not milk, peanut butter is not butter,
+  almond flour is not flour, though they share a last word. Only for milk, cream, yogurt, cheese,
+  creamer, butter and flour, from one short table (`FROM`), and it holds both ways round: having milk is
+  not having oat milk, and buying peanut butter leaves butter on the list.
 
 ### Swaps — what goes in instead (`lib/swap.js`, `public/js/swap.js`)
 
