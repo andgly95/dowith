@@ -4526,6 +4526,20 @@ async function recipes() {
     assert.ok(off.justUs && !JSON.stringify(off).includes(spicy.text), 'off the rose, a Spicy day is two flags');
     assert.strictEqual(Qs.dayView(rec, '2026-11-01', 'a', 'b', { room: true }).text, spicy.text, 'in the rose, the question');
     assert.deepStrictEqual(Qs.history(rec, 'a', 'b').days, [], 'never in the history');
+    // A day neither of you answered is still there to answer, late: in the history, or in the rose if it is Spicy.
+    const plain = Qs.catalogue().find(q => q.kind === 'friends');
+    const none = () => ({ answers: {}, reacts: {}, replies: [] });
+    rec.days['2026-11-02'] = { qid: plain.id, kind: 'friends', ...none() };
+    rec.days['2026-11-03'] = { qid: spicy.id, kind: 'spicy', ...none() };
+    rec.days['2026-11-06'] = { qid: plain.id, kind: 'friends', ...none() };
+    rec.days['2026-11-07'] = { qid: spicy.id, kind: 'spicy', ...none() };
+    const late = Qs.history(rec, 'a', 'b', { upTo: '2026-11-05' }).days;
+    assert.deepStrictEqual(late.map(d => [d.date, d.text, d.mine, d.theirs, d.final]), [['2026-11-02', plain.text, null, { answered: false }, false]],
+      'the day nobody answered, and not one picked for a date that has not come');
+    assert.deepStrictEqual(Qs.roomView(rec, 'a', 'b', '2026-11-05').history.map(d => [d.date, !!d.mine, d.theirs.answered]),
+      [['2026-11-03', false, false], ['2026-11-01', true, false]], 'the same in the rose');
+    assert.strictEqual(Qs.answer(rec, '2026-11-02', 'a', 'b', plain.type === 'pick' ? { pick: 0 } : { text: 'late' }, Date.UTC(2026, 10, 5)).ok, true, 'and it takes an answer');
+    assert.strictEqual(Qs.streak(rec, 'a', 'b', '2026-11-05').current, 0, 'which mends no streak');
   });
 
   await t("today's question: picked once, the same for a pair and a day, no repeats until a kind is used up", () => {

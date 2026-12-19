@@ -406,7 +406,8 @@ function paintHistory() {
       return `<div class="dq-hday">${head}<p class="dq-hrow"><b>${name}</b>${esc(answerText(d, d.theirs))}</p><p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p></div>`;
     }
     if (d.mine) return `<div class="dq-hday">${head}<p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p><p class="dq-dim">Only you answered. ${name} can still catch up.</p></div>`;
-    return `<div class="dq-hday">${head}<button type="button" class="dq-catch" data-dq-day="${esc(d.date)}">Answer to see ${name}’s${icon('chev', 16)}</button></div>`;
+    // Neither of you has: it can still be answered, late, and there is nothing of theirs to promise.
+    return `<div class="dq-hday">${head}<button type="button" class="dq-catch" data-dq-day="${esc(d.date)}">${d.theirs.answered ? `Answer to see ${name}’s` : 'Nobody answered. Answer it now'}${icon('chev', 16)}</button></div>`;
   };
   $('dqHist').innerHTML = `<div class="dq-tiles">
       <div class="dq-tile"><span>${icon('flame', 18)}</span><b>${s.current}</b><small>days in a row</small></div>
@@ -445,7 +446,7 @@ export function roomHtml(q) {
   // and once the past days filled the screen the room could not scroll back up.
   const list = past.length ? `<p class="rs-sec">So far</p>${past.map(d => `<div class="rs-past dq-hday"><small>${esc(dayLabel(d.date, false))}</small>
       <p class="dq-hq">${esc(d.text)}</p>${d.mine && d.theirs.answered ? `<p class="dq-hrow"><b>${name}</b>${esc(answerText(d, d.theirs))}</p><p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p>`
-        : d.mine ? `<p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p>` : `<p class="dq-dim">${name} answered. Answer it to see theirs.</p>`}</div>`).join('')}` : '';
+        : d.mine ? `<p class="dq-hrow"><b>You</b>${esc(answerText(d, d.mine))}</p>` : `<p class="dq-dim">${d.theirs.answered ? `${name} answered. Answer it to see theirs.` : 'Neither of you answered.'}</p>`}</div>`).join('')}` : '';
   return today + list;
 }
 
