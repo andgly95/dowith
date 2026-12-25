@@ -2105,6 +2105,11 @@ identity is still the session, and `kitchen.canUse` decides (see *Recipes*).
   people's words to you.
 - **Assert visibility by layout in tests** (`offsetWidth`/`getClientRects`), never
   `.hidden` — an author `display` rule beats the UA `[hidden]` rule.
+- **The logo** is `public/logo.svg` (mark and wordmark, no ground) and
+  `public/icon.svg` (the mark on its wine tile), traced from the designer's PNGs. It
+  keeps its own colours in every theme. The PNGs beside them are renders of the icon,
+  so a change to it means rendering them again: `apple-touch-icon` is square because
+  iOS rounds it, and `icon-maskable-512` draws the mark at 82% to clear Android's circle.
 - **No build step.** `style.css` gets `?v=STAMP`; the JS tree is served under
   `/js-<STAMP>/`, anchored on `src="` and global (a bare `.replace('/js/', …)`
   takes the first match anywhere in the file, and a comment mentioning a path was

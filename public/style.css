@@ -185,7 +185,9 @@ input,textarea{font:inherit;color:var(--ink)}
 .screen.auth{display:none;place-items:center;padding:24px;z-index:80}
 .screen.auth.active{display:grid}
 .auth-in{width:min(340px,100%);text-align:center}
-.mark{font:600 40px/1.05 var(--serif);letter-spacing:-.02em;margin:0 0 18px}
+/* The logo keeps its own colours in every theme. */
+.mark{margin:0 0 22px}
+.mark img{display:block;width:min(270px,100%);height:auto;margin:0 auto}
 .lede{color:var(--dim);font:italic 400 16px/1.65 var(--serif);margin:0 0 30px}
 .lede b{color:var(--ink);font-style:normal;font-weight:600}
 .gbtn{display:flex;justify-content:center;min-height:44px}
@@ -200,6 +202,7 @@ input,textarea{font:inherit;color:var(--ink)}
 /* ─── the shelf of lists ────────────────────────────────────────────────── */
 .home-bar{padding:calc(var(--safe-t) + 14px) 16px 8px 20px}
 .big{font:600 34px/1.12 var(--serif);letter-spacing:-.02em;margin:0}
+.big img{display:block;height:36px;width:auto}
 #scr-shelf .scroll{display:flex;flex-direction:column}
 .shelf{padding:8px 16px 0;display:flex;flex-direction:column;gap:12px}
 /* One card per list: who, how much is waiting, how much you have done — and,

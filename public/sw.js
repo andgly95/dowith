@@ -1,7 +1,7 @@
 // Network-first with a cache fallback: deploys are never stale, but the app still
 // opens with no signal.
 const CACHE = 'dowith-v1';
-const SHELL = ['/', '/manifest.json', '/icon.svg'];
+const SHELL = ['/', '/manifest.json', '/icon.svg', '/logo.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -21,7 +21,8 @@ self.addEventListener('push', (e) => {
     // list updating twice does.
     tag: d.tag || 'dowith',
     renotify: true,
-    icon: '/icon.svg',
+    // PNG: Android draws no SVG in a notification.
+    icon: '/icon-192.png',
     data: { spaceId: d.spaceId || null, url: d.url || null },
   }));
 });
